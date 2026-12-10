@@ -263,6 +263,7 @@ export default function activate(folium) {
             },
             'library@1': {
                 getUserPlaylists: async (userId, limit, offset) => call('getUserPlaylists', userId, limit, offset),
+                getUserAlbums: async (userId, limit, offset) => call('getUserAlbums', userId, limit, offset),
             },
             'catalog@1': {
                 getPlaylistDetail: async (id, collection) => {
@@ -270,6 +271,11 @@ export default function activate(folium) {
                     return detail ? localizeCollection(detail) : null;
                 },
                 getPlaylistTracks: async (id, limit, offset) => call('getPlaylistTracks', id, limit, offset),
+                getAlbumDetail: async (id, collection) => {
+                    const detail = await call('getAlbumDetail', id, collection);
+                    return detail ? localizeCollection(detail) : null;
+                },
+                getAlbumTracks: async (id, limit, offset) => call('getAlbumTracks', id, limit, offset),
             },
             'recommendations@1': {
                 personalFmModes: false,

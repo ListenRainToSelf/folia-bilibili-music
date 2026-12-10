@@ -2425,6 +2425,29 @@ module.exports = function activate(api) {
         ...(folder.mtime ? { updatedAt: folder.mtime * 1000 } : {}),
     });
 
+    // The library's album shelf has no Bilibili counterpart, so favorite
+    // folders (created and collected) are exposed there as albums. They keep
+    // the fav:/favc: ids, so the playlist and album views share one cache and
+    // open the same tracks.
+    const albumFromFolder = (folder, uid) => {
+        const base = collectionFromFolder(folder, uid);
+        const creator = base.creator
+            || (state.user && String(uid) === String(state.user.id)
+                ? { id: state.user.id, nickname: state.user.nickname || '哔哩哔哩' }
+                : null);
+        return {
+            ...base,
+            type: 'album',
+            isLiked: true,
+            ...(creator
+                ? {
+                    creator,
+                    artists: [{ id: creator.id || '', name: creator.nickname || '哔哩哔哩', ref: false }],
+                }
+                : {}),
+        };
+    };
+
     const parseFavoriteId = (input) => {
         const match = /^(fav|favc):(\d+)$/.exec(String(input || ''));
         return match ? { kind: match[1] === 'favc' ? 'collected' : 'created', mediaId: match[2] } : null;
@@ -2496,7 +2519,31 @@ module.exports = function activate(api) {
             if (error.code === 'auth-required' || error.code === 'not-public') throw error;
             throw error;
         }
-        const all = folders.map((folder) => collectionFromFolder(folder, uid));
+        const all = folders
+            .filter((folder) => folder.mediaCount > 0 && folder.title && folder.title !== '该合集已失效')
+            .map((folder) => collectionFromFolder(folder, uid));
+        const start = Math.max(0, Number(offset) || 0);
+        const count = clamp(Number(limit) || 50, 1, 100);
+        const items = all.slice(start, start + count);
+        return {
+            items,
+            total: all.length,
+            hasMore: start + items.length < all.length,
+            nextOffset: start + items.length,
+        };
+    };
+
+    const getUserAlbums = async (userId, limit, offset) => {
+        await ensureLoaded();
+        const uid = String(userId || (state.user && state.user.id) || '');
+        if (!uid) return { items: [], total: 0, hasMore: false, nextOffset: 0 };
+        const folders = await fetchFavoriteFolders(uid);
+        // Bilibili keeps deleted/blocked folders in the list with a
+        // placeholder title and no songs; an album shelf full of those is
+        // useless, so only real, non-empty folders become albums.
+        const all = folders
+            .filter((folder) => folder.mediaCount > 0 && folder.title && folder.title !== '该合集已失效')
+            .map((folder) => albumFromFolder(folder, uid));
         const start = Math.max(0, Number(offset) || 0);
         const count = clamp(Number(limit) || 50, 1, 100);
         const items = all.slice(start, start + count);
@@ -2626,6 +2673,22 @@ module.exports = function activate(api) {
             hasMore: page.hasMore,
             nextOffset: page.nextOffset,
         };
+    };
+
+    // ---- favorite folders as albums -----------------------------------
+
+    const getAlbumDetail = async (id, collection) => {
+        if (!parseFavoriteId(id)) return null;
+        const detail = await getPlaylistDetail(id, collection);
+        if (!detail) return null;
+        return { ...detail, type: 'album', isLiked: true };
+    };
+
+    const getAlbumTracks = async (id, limit, offset) => {
+        if (!parseFavoriteId(id)) {
+            return { items: [], hasMore: false, nextOffset: Math.max(0, Number(offset) || 0) };
+        }
+        return getPlaylistTracks(id, limit, offset);
     };
 
     // ---- recommendation engine ----------------------------------------
@@ -3289,8 +3352,11 @@ module.exports = function activate(api) {
     handle('loginWithCookie', async (raw) => loginWithCookie(raw));
 
     handle('getUserPlaylists', async (userId, limit, offset) => getUserPlaylists(userId, limit, offset));
+    handle('getUserAlbums', async (userId, limit, offset) => getUserAlbums(userId, limit, offset));
     handle('getPlaylistDetail', async (id, collection) => getPlaylistDetail(id, collection));
     handle('getPlaylistTracks', async (id, limit, offset) => getPlaylistTracks(id, limit, offset));
+    handle('getAlbumDetail', async (id, collection) => getAlbumDetail(id, collection));
+    handle('getAlbumTracks', async (id, limit, offset) => getAlbumTracks(id, limit, offset));
     handle('refreshFavorites', async () => {
         favFolderCache.clear();
         favTrackCache.clear();
