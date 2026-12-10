@@ -22,6 +22,7 @@
     "groupPlayback": "播放与 MV",
     "groupSearch": "搜索",
     "groupRecommend": "推荐",
+    "groupRecognition": "歌名识别",
     "mvMode": "MV 模式",
     "mvModeDescription": "开启后把播放页背景替换为当前 B 站视频（静音），并自动切换到本模组的「哔哩哔哩 MV」背景。关闭时恢复原来的背景。",
     "mvQuality": "MV 画质",
@@ -46,7 +47,9 @@
     "recTags": "偏好标签",
     "recTagsDescription": "用逗号分隔，例如：华语流行, 纯音乐, 古风, 电子, 洛天依。推荐会用这些标签搜索并加权。",
     "useBiliFeed": "参考 B 站首页推荐",
-    "useBiliFeedDescription": "登录后把 B 站自己的首页推荐作为候选之一，再过滤出音乐类视频。关闭后只使用本模组的推荐算法。"
+    "useBiliFeedDescription": "登录后把 B 站自己的首页推荐作为候选之一，再过滤出音乐类视频。关闭后只使用本模组的推荐算法。",
+    "recognizeSongTitle": "识别视频标题里的歌名",
+    "recognizeSongTitleDescription": "用内置的轻量标题模型分析视频标题和简介（例如「【4K】歌手 - 歌名（官方MV）」或简介里的「歌名：」），把 Folia 里显示的名称尽量还原成歌名。只改显示名，播放、字幕、收藏和推荐用的 bvid 都不变；模型不确定时保留原视频标题。"
   },
   "commands": {
     "toggleMv": "B站：切换 MV 模式",

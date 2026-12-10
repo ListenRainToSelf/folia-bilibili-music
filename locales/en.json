@@ -22,6 +22,7 @@
     "groupPlayback": "Playback & MV",
     "groupSearch": "Search",
     "groupRecommend": "Recommendations",
+    "groupRecognition": "Song titles",
     "mvMode": "MV mode",
     "mvModeDescription": "Replaces the player background with the current Bilibili video (muted) and switches to the mod's “Bilibili MV” background. Turning it off restores the previous background.",
     "mvQuality": "MV quality",
@@ -46,7 +47,9 @@
     "recTags": "Preferred tags",
     "recTagsDescription": "Comma-separated, e.g. mandopop, instrumental, guofeng, electronic. Used for weighted searches.",
     "useBiliFeed": "Use Bilibili home feed",
-    "useBiliFeedDescription": "After signing in, use Bilibili's own home recommendations as one candidate source, filtered to music. Turn off to use only this mod's algorithm."
+    "useBiliFeedDescription": "After signing in, use Bilibili's own home recommendations as one candidate source, filtered to music. Turn off to use only this mod's algorithm.",
+    "recognizeSongTitle": "Recognize song names in video titles",
+    "recognizeSongTitleDescription": "Runs the built-in tiny title model over the video title and description (e.g. \"[4K] Artist - Song (Official MV)\" or a \"Song:\" line in the description) and shows the song name in Folia when it is confident. Only the displayed label changes: playback, subtitles, favorites and the bvid used for recommendations stay the same; when unsure, the original video title is kept."
   },
   "commands": {
     "toggleMv": "Bilibili: Toggle MV mode",

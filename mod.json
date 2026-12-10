@@ -2,7 +2,7 @@
   "folium": 2,
   "id": "bilibili-music",
   "name": "哔哩哔哩音源",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "author": "Folia Bilibili Source",
   "description": "把哔哩哔哩接入 Folia：搜索视频当歌听、只拉音频流播放；开启 MV 模式后把播放页背景替换成视频；用视频 CC/AI 字幕当歌词；登录后同步收藏夹；按收听历史和偏好标签推荐音乐视频。仅供个人学习与研究使用。",
   "client": "client.mjs",

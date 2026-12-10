@@ -149,6 +149,503 @@ const parseBvid = (input) => {
     return idMatch ? idMatch[1] : '';
 };
 
+// ---- song title recognition -----------------------------------------
+//
+// A tiny linear text model that ships inside the mod. There is no model
+// server and no bundled neural network: the "model" is a weighted feature
+// list over candidate spans taken from the video title and description.
+// The weights are set from common Bilibili music-title shapes
+// ("【4K】歌手 - 歌名（官方MV）", "《歌名》官方MV", "歌名 / 歌手",
+// "歌名：..." in the description) and are exercised by
+// _ref/test-bilibili/title-model.cjs.
+//
+// It only changes the displayed song name. bvid, cid, audio, subtitles and
+// favorites are untouched, and when the model is not confident the original
+// video title is kept.
+
+const TITLE_QUALITY_WORDS = [
+    '4k', '8k', '1080p', '720p', '2160p', '60fps', 'hdr', 'hi-res', 'hires',
+    '无损', '高音质', '高清', '超清', '蓝光', '画质', '修复',
+];
+// Tokens that describe a version or a format rather than a song. The Latin
+// ones are kept separate and only count when they make up a whole candidate
+// or sit in a bracketed tag, so a song called "Live Forever" is not
+// penalized for containing "Live".
+const TITLE_VERSION_WORDS = [
+    '完整版', '加长版', '修复版', '重制版', '重制', '中字', '字幕', '双语', '中日双语',
+    '动态歌词', '歌词版', '歌词', '纯音乐', '伴奏', '消音', '翻唱', '改编', '现场', '演唱会',
+    '合集', '歌单', '循环', '串烧', '教程', '教学', '演奏', '翻弹', '钢琴', '吉他',
+    '小提琴', '古筝', '二胡', '笛子', '架子鼓', '女声', '男声', '童声', '合唱', '和声',
+    '清唱', '卡拉ok', '原创曲', '原创歌曲', '原创音乐', '原创', '官方', '官方版', '官方mv',
+    '投稿', '搬运', '转载', '补档',
+];
+const TITLE_LATIN_TAGS = [
+    'mv', 'pv', 'op', 'ed', 'tv size', 'tvsize', 'cover', 'remix', 'live', 'acapella',
+    'acappella', 'instrumental', 'off vocal', 'offvocal', 'karaoke', 'medley', 'playlist',
+    'official', 'audio', 'lyrics', 'hd', 'remaster', 'remastered', 'ver.', 'ver', 'version', 'sv',
+];
+const TITLE_META_WORDS = [
+    '作词', '作曲', '编曲', '混音', '母带', '制作人', '制作', '策划', '曲绘', '映像',
+    '出品', '版权', '原唱', '演唱', '歌手', '翻自', '本家',
+];
+const TITLE_ARTIST_TAGS = [
+    'vocaloid', '初音', '初音未来', '初音ミク', 'ミク', '巡音', '镜音', '言和', '洛天依',
+    '乐正绫', '星尘', '海伊', '赤羽', '诗岸', '苍穹', '歌爱雪', '可不', '花谱', '神椿',
+    '重音テト', '重音', '虚拟歌手', 'オリジナル曲', 'オリジナル', '中文', '日语', '日文',
+    '英语', '英文', '粤语', '国语', '华语', '韩语',
+];
+// A title naming one of these is not a single song, whatever else it says.
+const TITLE_NON_MUSIC_WORDS = [
+    '教程', '教学', '指法', '曲谱', '扒谱', '测评', '开箱', '盘点', '混剪', '直播',
+    '录播', '回放', '访谈', '纪录片', '预告', '花絮', '广告', '鬼畜', '配音', '朗读',
+    '有声书', '广播剧', '相声', '小品', '赛事', '解说', '复盘', '演唱会', '歌单',
+    '合集', '串烧', '联唱', 'medley', 'playlist', 'vlog', 'amv', 'mad',
+];
+
+const TITLE_ALL_TAGS = [
+    ...TITLE_QUALITY_WORDS,
+    ...TITLE_VERSION_WORDS,
+    ...TITLE_LATIN_TAGS,
+    ...TITLE_META_WORDS,
+    ...TITLE_ARTIST_TAGS,
+].sort((left, right) => right.length - left.length);
+
+// The linear model: a bias plus a handful of weights. `minScore` keeps
+// uncertain guesses out, `minMargin` requires the winner to be clearly
+// better than the runner-up.
+const TITLE_MODEL = {
+    bias: -2,
+    minScore: 1.05,
+    minMargin: 0.55,
+    weights: {
+        quoted: 2.6,
+        corner: 0.1,
+        bracket: 0.05,
+        separator: 1.2,
+        firstPart: 0.4,
+        lastPart: 0.15,
+        descLabel: 2.6,
+        descQuote: 1.8,
+        whole: 1.6,
+        wholeSeparator: -1.8,
+        markup: -1,
+        artistGroup: 0.6,
+        lengthGood: 1.1,
+        lengthMedium: -0.6,
+        lengthLong: -1.8,
+        lengthTiny: -1.8,
+        cjk: 0.7,
+        latinTitle: 0.4,
+        firstQuote: 0.6,
+        emoji: -2.4,
+        afterBar: -2.2,
+        creditMatch: -1.6,
+        tagWord: -1.3,
+        exactTag: -3,
+        quality: -2.2,
+        meta: -1.8,
+        version: -1.2,
+        artistTag: -1.6,
+        episode: -1.5,
+        colon: -0.5,
+        slash: -0.6,
+        punctuation: -0.9,
+        latinShort: -2.4,
+        artistMatch: -2.2,
+        personName: -0.9,
+        digitHeavy: -0.8,
+        collab: -0.8,
+    },
+};
+
+const titleRegexCache = new Map();
+const escapeTitleRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const titleWordMatch = (text, word) => {
+    if (!word) return false;
+    if (!/^[a-z0-9 .-]+$/i.test(word)) return text.includes(word);
+    let pattern = titleRegexCache.get(word);
+    if (!pattern) {
+        pattern = new RegExp(`(^|[^a-z0-9])${escapeTitleRegex(word)}([^a-z0-9]|$)`, 'i');
+        titleRegexCache.set(word, pattern);
+    }
+    return pattern.test(text);
+};
+
+const titleTagHits = (text) => {
+    const lower = text.toLowerCase();
+    const hits = { any: false, quality: false, version: false, meta: false, artist: false };
+    for (const word of TITLE_QUALITY_WORDS) {
+        if (!titleWordMatch(lower, word)) continue;
+        hits.quality = true;
+        hits.any = true;
+    }
+    for (const word of TITLE_VERSION_WORDS) {
+        if (!titleWordMatch(lower, word)) continue;
+        hits.version = true;
+        hits.any = true;
+    }
+    for (const word of TITLE_META_WORDS) {
+        if (!titleWordMatch(lower, word)) continue;
+        hits.meta = true;
+        hits.any = true;
+    }
+    for (const word of TITLE_ARTIST_TAGS) {
+        if (!titleWordMatch(lower, word)) continue;
+        hits.artist = true;
+        hits.any = true;
+    }
+    return hits;
+};
+
+// True when the span is nothing but tags ("4K修复", "官方MV", "纯音乐").
+const titleIsOnlyTags = (text) => {
+    let rest = String(text || '').toLowerCase();
+    for (const word of TITLE_ALL_TAGS) {
+        if (!titleWordMatch(rest, word)) continue;
+        rest = rest.replace(new RegExp(escapeTitleRegex(word), 'gi'), ' ');
+    }
+    rest = rest.replace(/[\s\-_/·:：,，.。!！?？+&×|｜[\]()（）《》「」『』"'“”]+/g, '');
+    return rest.length === 0;
+};
+
+const titleGroupIsTag = (content) => {
+    const value = String(content || '').trim();
+    if (!value) return true;
+    if (value.length > 40) return false;
+    if (titleIsOnlyTags(value)) return true;
+    // "(Cover 某某)", "(feat. 某某)", "(Live ver.)" and friends are version
+    // descriptors even though the name inside them is not a tag.
+    if (/^(?:cover|翻唱|feat\.?|ft\.?|live|remix|prod\.?|official|mv|pv|伴奏|纯音乐|钢琴版|吉他版|合唱|女声|男声|童声)/i.test(value)) {
+        return true;
+    }
+    if (/^\d+$/.test(value)) return true;
+    return false;
+};
+
+// "晴天（周杰伦）", "打上花火（DAOKO）": a trailing parenthetical that looks
+// like a person/band rather than a version. Returns the prefix and the inner
+// name, or null. The inner name is still offered as a candidate, so a
+// description that names the singer lets the model pick the other side.
+const TITLE_ARTIST_GROUP_STOP = new Set([
+    '副歌', '前奏', '间奏', '尾奏', '主歌', '高潮', '片段', '纯音乐', '伴奏', '女声',
+    '男声', '童声', '合唱', '和声', '现场', '翻唱', '原唱', '完整版', '加长版', '高清',
+    '无损', 'mv', 'pv', 'live', 'cover', 'official', 'audio', 'video',
+]);
+
+// A small surname table, used only to break the "A - B" tie towards the song:
+// in "周杰伦 - 晴天" the left side is a person, in "晴天 - 周杰伦" the right
+// side is. It is deliberately short and covers common singer names; when both
+// sides look like names the model keeps the original title instead of guessing.
+const TITLE_SURNAMES = new Set(
+    '赵钱孙李周吴郑王冯陈蒋沈韩杨朱秦许何吕张孔曹严魏陶谢邹章潘邓薛罗唐宋马袁彭鲁韦蔡田钟徐邱骆胡凌霍丁崔龚程陆刘黎谭林毛汪'
+        .split(''),
+);
+const stripTrailingArtistGroup = (text) => {
+    const match = /\s*[（(]([^）)]{2,16})[）)]$/.exec(String(text || '').trim());
+    if (!match) return null;
+    const inner = match[1].trim();
+    if (!/^[\u3400-\u9fffA-Za-z][\u3400-\u9fffA-Za-z0-9·.\s]{1,14}$/.test(inner)) return null;
+    if (TITLE_ARTIST_GROUP_STOP.has(inner.toLowerCase())) return null;
+    if (titleTagHits(inner).any) return null;
+    const prefix = text.slice(0, match.index).trim();
+    if (prefix.length < 2) return null;
+    return { text: prefix, inner };
+};
+
+const stripTitleTagGroups = (text) => {
+    let value = String(text || '').trim();
+    for (let guard = 0; guard < 4; guard += 1) {
+        const before = value;
+        let match = /^[【[（(]([^】\]）)]{1,60})[】\]）)]\s*/.exec(value);
+        if (match && titleGroupIsTag(match[1])) {
+            value = value.slice(match[0].length).trim();
+            continue;
+        }
+        match = /\s*[【[（(]([^】\]）)]{1,60})[】\]）)]$/.exec(value);
+        if (match && titleGroupIsTag(match[1]) && value.slice(0, match.index).trim().length >= 2) {
+            value = value.slice(0, match.index).trim();
+            continue;
+        }
+        if (value === before) break;
+    }
+    return value;
+};
+
+const stripTrailingTitleTags = (text) => {
+    let value = String(text || '').trim();
+    for (let guard = 0; guard < 8; guard += 1) {
+        const before = value;
+        for (const word of TITLE_ALL_TAGS) {
+            const attached = /[\u3400-\u9fff]/.test(word) && value.endsWith(word);
+            const pattern = new RegExp(`(^|[\\s\\-_/·]|[\\u3400-\\u9fff])(?:${escapeTitleRegex(word)})$`, 'i');
+            if (!attached && !pattern.test(value)) continue;
+            const next = value.slice(0, value.length - word.length).trim();
+            if (next.length >= 2) value = next;
+            break;
+        }
+        value = value.replace(/[\s\-_/·|｜:：]+$/, '').trim();
+        if (value === before) break;
+    }
+    return value;
+};
+
+const cleanTitleCandidate = (input) => {
+    let value = decodeEntities(String(input || '')).replace(/[\u200b-\u200d\ufeff]/g, ' ').trim();
+    const wrapped = /^[《〈「『“"]([^》〉」』”"]{1,60})[》〉」』”"]$/.exec(value);
+    if (wrapped) value = wrapped[1].trim();
+    value = value.replace(/^[\s\-–—|｜/、,，.。!！?？:：;；~～"'“”‘’]+/, '');
+    value = stripTitleTagGroups(value);
+    value = stripTrailingTitleTags(value);
+    value = value.replace(/^[\s\-–—|｜/、,，.。!！?？:：;；~～"'“”‘’]+/, '');
+    value = value.replace(/\s+/g, ' ').trim();
+    if (!value || titleIsOnlyTags(value)) return '';
+    return value;
+};
+
+const addTitleCandidate = (list, text, source, extra = {}) => {
+    const cleaned = cleanTitleCandidate(text);
+    if (!cleaned) return;
+    list.push({ text: cleaned, source, ...extra });
+};
+
+const splitTitleParts = (text) => {
+    const sentinel = '\u0001';
+    let value = String(text || '');
+    // "歌名——一句副标题/感想": everything after the double dash is a note,
+    // not another half of the song name.
+    const doubleDash = /——|--/.exec(value);
+    if (doubleDash) value = value.slice(0, doubleDash.index);
+    value = value
+        .replace(/\s+[|｜]\s*/g, sentinel)
+        .replace(/\s+[/／]\s+/g, sentinel)
+        .replace(/\s+[-–—]\s+/g, sentinel)
+        .replace(/([\u3400-\u9fff])[-–—](?=[\u3400-\u9fff])/g, `$1${sentinel}`);
+    return value.split(sentinel).map((part) => part.trim()).filter(Boolean);
+};
+
+const titleCandidates = (title, description, uploader) => {
+    const candidates = [];
+    const rawTitle = String(title || '');
+    const strippedTitle = stripTitleTagGroups(rawTitle);
+
+    const quotePatterns = [
+        [/《([^》]{1,60})》/g, 'quote'],
+        [/〈([^〉]{1,60})〉/g, 'quote'],
+        [/「([^」]{1,60})」/g, 'quote'],
+        [/『([^』]{1,60})』/g, 'quote'],
+        [/“([^”]{1,60})”/g, 'quote'],
+        [/"([^"]{1,60})"/g, 'quote'],
+        [/【([^】]{1,60})】/g, 'corner'],
+        [/\[([^\]]{1,60})\]/g, 'bracket'],
+        [/（([^）]{1,60})）/g, 'bracket'],
+        [/\(([^)]{1,60})\)/g, 'bracket'],
+    ];
+    for (const [pattern, source] of quotePatterns) {
+        pattern.lastIndex = 0;
+        let match;
+        const bar = rawTitle.search(/[|｜]/);
+        while ((match = pattern.exec(rawTitle)) !== null) {
+            addTitleCandidate(candidates, match[1], source, source === 'quote'
+                ? { position: match.index, afterBar: bar >= 0 && match.index > bar }
+                : {});
+            if (candidates.length > 24) break;
+        }
+    }
+    // When a title quotes more than one name, the leftmost quote is usually
+    // the song and the later ones are references ("《song》(original by …)").
+    const quotes = candidates.filter((candidate) => candidate.source === 'quote' && Number.isFinite(candidate.position));
+    if (quotes.length > 0) {
+        const first = quotes.reduce((left, right) => (left.position <= right.position ? left : right));
+        first.firstQuote = true;
+    }
+
+    // A quoted span after a bar is usually a lyric ("歌名 | “……”"), not the
+    // second half of the name; ignore it when splitting the title into parts.
+    const barIndex = strippedTitle.search(/[|｜]/);
+    const partsTitle = barIndex >= 0
+        ? strippedTitle.slice(0, barIndex)
+            + strippedTitle.slice(barIndex).replace(/[“"「『][^”"」』]{0,60}[”"」』]/g, ' ')
+        : strippedTitle;
+    const parts = splitTitleParts(partsTitle);
+    if (parts.length > 1) {
+        parts.forEach((part, index) => {
+            addTitleCandidate(candidates, part, 'separator', {
+                partIndex: index,
+                partCount: parts.length,
+            });
+        });
+    } else if (parts.length === 1 && barIndex >= 0 && parts[0] !== strippedTitle) {
+        // "歌名 | “歌词”": the bar and the quote were removed, the remaining
+        // head is still a useful candidate.
+        addTitleCandidate(candidates, parts[0], 'separator', { partIndex: 0, partCount: 1 });
+    }
+    addTitleCandidate(candidates, strippedTitle, 'whole', {
+        hasSeparator: parts.length > 1,
+    });
+    const noteDash = /——|--/.exec(strippedTitle);
+    if (noteDash) {
+        addTitleCandidate(candidates, strippedTitle.slice(0, noteDash.index), 'whole');
+    }
+    const artistGroup = stripTrailingArtistGroup(strippedTitle);
+    if (artistGroup) {
+        addTitleCandidate(candidates, artistGroup.text, 'whole', { artistGroup: true });
+        addTitleCandidate(candidates, artistGroup.inner, 'bracket');
+    }
+    // "【很长的一句歌词】歌手 - 歌名": a lead-in bracket that is not a tag
+    // and not a short song name is usually a quote/lyric, not the label.
+    const leadGroup = /^[【[（(]([^】\]）)]{6,60})[】\]）)]\s*/.exec(strippedTitle);
+    if (leadGroup && !titleGroupIsTag(leadGroup[1])) {
+        const restParts = splitTitleParts(strippedTitle.slice(leadGroup[0].length));
+        if (restParts.length > 1) {
+            restParts.forEach((part, index) => {
+                addTitleCandidate(candidates, part, 'separator', {
+                    partIndex: index,
+                    partCount: restParts.length,
+                });
+            });
+        } else if (restParts.length === 1) {
+            addTitleCandidate(candidates, restParts[0], 'whole');
+        }
+    }
+
+    const desc = String(description || '');
+    const label = /(?:^|[\n\r])\s*(?:歌名|曲名|歌曲名?|音乐名|作品名|曲目)\s*[:：]\s*([^\n\r]{1,120})/i.exec(desc);
+    if (label) {
+        const value = label[1].split(/(?:[,，;；]\s*)?(?:演唱|歌手|原唱|作词|作曲|编曲|混音)\s*[:：]/i)[0];
+        addTitleCandidate(candidates, value, 'descLabel');
+    }
+    const descQuotes = /《([^》]{1,60})》|「([^」]{1,60})」/.exec(desc);
+    if (descQuotes) {
+        addTitleCandidate(candidates, descQuotes[1] || descQuotes[2], 'descQuote');
+    }
+    const descArtist = /(?:^|[\n\r])\s*(?:演唱|歌手|原唱|cover\s*by|翻唱)\s*[:：]\s*([^\n\r，,;；]{1,40})/i.exec(desc);
+    const artists = [String(uploader || ''), descArtist ? descArtist[1] : '']
+        .map((value) => value.trim())
+        .filter(Boolean);
+
+    // Credits in the description ("作词・作曲：黒うさP", "演唱：初音ミク"):
+    // a candidate that is also a credited name is usually the artist/producer,
+    // not the song. Only people roles are collected; "原曲：…" names a song.
+    const credits = [];
+    const creditPattern = /(?:作词|作曲|编曲|混音|母带|制作人|曲绘|映像|吉他|贝斯|和声|演唱|歌手|原唱|翻唱|vocal|mix|arrange|lyrics|music)\s*[:：]\s*([^\n\r]{1,80})/gi;
+    let creditMatch;
+    while ((creditMatch = creditPattern.exec(desc)) !== null) {
+        const value = creditMatch[1].replace(/[（(][^）)]*[）)]/g, ' ').trim();
+        if (!value) continue;
+        credits.push(value);
+        for (const part of value.split(/[、,，/&×·]|\s+/)) {
+            if (part.length >= 2) credits.push(part);
+        }
+    }
+
+    return { candidates, artists, credits, partsCount: parts.length };
+};
+
+const scoreTitleCandidate = (candidate, context) => {
+    const { text, source } = candidate;
+    const weights = TITLE_MODEL.weights;
+    const lower = text.toLowerCase();
+    let score = TITLE_MODEL.bias;
+
+    if (source === 'quote' || source === 'descQuote') {
+        score += source === 'quote' ? weights.quoted : weights.descQuote;
+        if (candidate.firstQuote) score += weights.firstQuote;
+        if (candidate.afterBar) score += weights.afterBar;
+    } else if (source === 'corner') score += weights.corner;
+    else if (source === 'bracket') score += weights.bracket;
+    else if (source === 'separator') {
+        score += weights.separator;
+        if (candidate.partIndex === 0) score += weights.firstPart;
+        if (candidate.partIndex === candidate.partCount - 1) score += weights.lastPart;
+    } else if (source === 'descLabel') score += weights.descLabel;
+    else if (source === 'whole') {
+        score += weights.whole;
+        if (candidate.hasSeparator) score += weights.wholeSeparator;
+        if (candidate.artistGroup) score += weights.artistGroup;
+    }
+    if (/[《》【】「」『』“”()（）——]/.test(text)) score += weights.markup;
+
+    if (text.length >= 2 && text.length <= 28) score += weights.lengthGood;
+    else if (text.length > 45) score += weights.lengthLong;
+    else if (text.length > 28) score += weights.lengthMedium;
+    else score += weights.lengthTiny;
+
+    if (/[\u3040-\u30ff\u3400-\u9fff]/.test(text)) score += weights.cjk;
+    if (/[a-z]/i.test(text) && text.length >= 3) score += weights.latinTitle;
+    if (/[\u{1F300}-\u{1FAFF}\u2600-\u27BF\u26A1]/u.test(text)) score += weights.emoji;
+
+    const tags = titleTagHits(text);
+    if (tags.any) score += weights.tagWord;
+    if (tags.quality) score += weights.quality;
+    if (tags.meta) score += weights.meta;
+    if (tags.version) score += weights.version;
+    if (tags.artist) score += weights.artistTag;
+    if (titleIsOnlyTags(text)) score += weights.exactTag;
+
+    if (/第\s*\d+\s*[集话期季]|(?:^|[^a-z])(?:ep|p)\s*\d+/i.test(text)) score += weights.episode;
+    if (/[:：]/.test(text)) score += weights.colon;
+    if (/[/／|｜]/.test(text)) score += weights.slash;
+    if (/[。！？!?；;]/.test(text)) score += weights.punctuation;
+    if (/^[a-z0-9]{1,4}$/i.test(text)) score += weights.latinShort;
+    if (/×/.test(text)) score += weights.collab;
+    if ((text.match(/\d/g) || []).length >= 4) score += weights.digitHeavy;
+    const candidateKey = titleKey(text);
+    if (context.artists && context.artists.some((value) => titleKey(value) === candidateKey)) {
+        score += weights.artistMatch;
+    }
+    if (context.partsCount === 2 && source === 'separator'
+        && /^[\u3400-\u9fff]{2,4}$/.test(text) && TITLE_SURNAMES.has(text[0])) {
+        score += weights.personName;
+    }
+    if (context.credits && candidateKey.length >= 2 && context.credits.some((value) => {
+        const creditKey = titleKey(value);
+        return creditKey && (creditKey === candidateKey
+            || creditKey.startsWith(candidateKey)
+            || candidateKey.startsWith(creditKey));
+    })) {
+        score += weights.creditMatch;
+    }
+
+    return score;
+};
+
+const titleKey = (text) => String(text || '')
+    .toLowerCase()
+    .replace(/[\s\-_/·:：,，.。!！?？+&×|｜[\]()（）《》「」『』"'“”]+/g, '');
+
+const recognizeSongTitle = (title, description = '', options = {}) => {
+    const rawTitle = String(title || '').trim();
+    if (!rawTitle) return null;
+    const lowerTitle = rawTitle.toLowerCase();
+    if (TITLE_NON_MUSIC_WORDS.some((word) => titleWordMatch(lowerTitle, word))) return null;
+    if (/\d+\s*首/.test(rawTitle)) return null;
+
+    const { candidates, artists, credits, partsCount } = titleCandidates(rawTitle, description, options.artist);
+    if (candidates.length === 0) return null;
+
+    const bestByKey = new Map();
+    for (const candidate of candidates) {
+        const score = scoreTitleCandidate(candidate, { artists, credits, partsCount });
+        const key = titleKey(candidate.text);
+        if (!key) continue;
+        const previous = bestByKey.get(key);
+        if (!previous || score > previous.score) bestByKey.set(key, { ...candidate, score });
+    }
+    const ranked = [...bestByKey.values()].sort((left, right) => right.score - left.score);
+    const best = ranked[0];
+    if (!best || best.score < TITLE_MODEL.minScore) return null;
+    const runnerUp = ranked[1];
+    if (runnerUp && best.score - runnerUp.score < TITLE_MODEL.minMargin) return null;
+    if (best.text === rawTitle) return null;
+
+    return {
+        title: best.text,
+        confidence: Number((1 / (1 + Math.exp(-best.score))).toFixed(3)),
+        source: best.source,
+    };
+};
+
 const localDateKey = () => {
     const date = new Date();
     const pad = (value) => String(value).padStart(2, '0');
@@ -548,6 +1045,7 @@ module.exports = function activate(api) {
             useBiliFeed: true,
             searchOrder: 'totalrank',
             mvQuality: '720p',
+            recognizeSongTitle: false,
         },
         loginSessions: new Map(),
         loginWindow: null,
@@ -649,6 +1147,9 @@ module.exports = function activate(api) {
         }
         if (patch.mvQuality === '480p' || patch.mvQuality === '720p' || patch.mvQuality === '1080p') {
             state.config.mvQuality = patch.mvQuality;
+        }
+        if (patch.recognizeSongTitle !== undefined) {
+            state.config.recognizeSongTitle = patch.recognizeSongTitle === true;
         }
     };
 
@@ -809,12 +1310,17 @@ module.exports = function activate(api) {
 
     const songFromItem = (item) => {
         const tags = splitTags(item.tags || []);
+        // The recognition only changes the label. bvid/cid/audio/subtitles
+        // stay as they are, so the same video remains the same song.
+        const recognized = state.config.recognizeSongTitle
+            ? recognizeSongTitle(item.title, item.desc, { artist: item.artist })
+            : null;
         return {
             id: `bv:${item.bvid}`,
             // A custom kind lets the host know these songs' lyrics are the
             // video's own subtitles: never auto-match another provider's lyrics.
             kind: VIDEO_ITEM_KIND,
-            title: item.title,
+            title: recognized ? recognized.title : item.title,
             artists: [{ id: item.mid || '', name: item.artist || '哔哩哔哩', ref: false }],
             album: {
                 id: '',
@@ -835,6 +1341,7 @@ module.exports = function activate(api) {
                 tags,
                 pubdate: item.pubdate || 0,
                 desc: textOf(item.desc, 280),
+                ...(recognized ? { rawTitle: item.title } : {}),
             },
         };
     };
@@ -2065,20 +2572,26 @@ module.exports = function activate(api) {
 
     // ---- recommendation engine ----------------------------------------
 
-    const historyItem = (record) => ({
-        bvid: record.bvid,
-        aid: record.aid || '',
-        mid: record.mid || '',
-        title: record.title || record.bvid,
-        artist: record.artist || '哔哩哔哩',
-        cover: record.cover || '',
-        durationSec: Number(record.durationSec) || 0,
-        tname: record.tname || '',
-        tags: Array.isArray(record.tags) ? record.tags : [],
-        desc: '',
-        pubdate: Number(record.pubdate) || 0,
-        sourceTag: 'history',
-    });
+    const historyItem = (record) => {
+        const rawTitle = record.rawTitle || record.title || record.bvid;
+        const recognized = state.config.recognizeSongTitle
+            ? recognizeSongTitle(rawTitle, '', { artist: record.artist })
+            : null;
+        return {
+            bvid: record.bvid,
+            aid: record.aid || '',
+            mid: record.mid || '',
+            title: recognized ? recognized.title : rawTitle,
+            artist: record.artist || '哔哩哔哩',
+            cover: record.cover || '',
+            durationSec: Number(record.durationSec) || 0,
+            tname: record.tname || '',
+            tags: Array.isArray(record.tags) ? record.tags : [],
+            desc: '',
+            pubdate: Number(record.pubdate) || 0,
+            sourceTag: 'history',
+        };
+    };
 
     const recordPlay = (song, resolved) => {
         try {
@@ -2094,6 +2607,7 @@ module.exports = function activate(api) {
                 aid: (data && data.aid) || (song && song.data && song.data.aid) || '',
                 mid: (data && data.mid) || (song && song.data && song.data.mid) || (artists[0] && artists[0].id) || '',
                 title: (song && song.title) || (data && data.title) || bvid,
+                rawTitle: (song && song.data && song.data.rawTitle) || '',
                 artist: (artists[0] && artists[0].name) || (data && data.artist) || '哔哩哔哩',
                 cover: (song && song.coverUrl) || (data && data.cover) || '',
                 durationSec: Math.round(Number(data && data.durationSec) || (song && song.durationMs ? song.durationMs / 1000 : 0) || 0),
@@ -2738,6 +3252,7 @@ module.exports = function activate(api) {
         hasWbiKeys: Boolean(state.wbiKeys),
         mvQuality: state.config.mvQuality,
         recTaste: state.config.recTaste,
+        recognizeSongTitle: state.config.recognizeSongTitle,
     }));
 
     // ---- lifecycle -----------------------------------------------------
@@ -2779,3 +3294,8 @@ module.exports = function activate(api) {
         }
     };
 };
+
+// Kept on the exported activate function so the title model can be tested
+// without booting Electron (see _ref/test-bilibili/title-model.cjs).
+module.exports.recognizeSongTitle = recognizeSongTitle;
+module.exports.TITLE_MODEL = TITLE_MODEL;

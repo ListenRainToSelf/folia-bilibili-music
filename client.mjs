@@ -113,6 +113,14 @@ export default function activate(folium) {
                 description: i18n.key('settings.useBiliFeedDescription'),
                 defaultValue: true,
             },
+            {
+                key: 'recognizeSongTitle',
+                type: 'boolean',
+                group: i18n.key('settings.groupRecognition'),
+                label: i18n.key('settings.recognizeSongTitle'),
+                description: i18n.key('settings.recognizeSongTitleDescription'),
+                defaultValue: false,
+            },
         ],
     });
 
@@ -128,6 +136,7 @@ export default function activate(folium) {
             recTaste: ['balanced', 'familiar', 'explore'].includes(values.recTaste) ? values.recTaste : 'balanced',
             recTags: typeof values.recTags === 'string' ? values.recTags : '',
             useBiliFeed: values.useBiliFeed !== false,
+            recognizeSongTitle: values.recognizeSongTitle === true,
         };
     };
 
