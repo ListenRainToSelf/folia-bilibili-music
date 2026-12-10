@@ -34,7 +34,7 @@
 
 ```bash
 cd folia哔哩哔哩音源
-zip -r bilibili-music-0.1.4.zip mod.json index.cjs client.mjs locales preview.jpg README.md LICENSE
+zip -r bilibili-music-0.1.5.zip mod.json index.cjs client.mjs locales preview.jpg README.md LICENSE
 ```
 
 ## 使用
@@ -51,11 +51,12 @@ zip -r bilibili-music-0.1.4.zip mod.json index.cjs client.mjs locales preview.jp
 
 - 优先取书名号、引号里的名字，或简介里「歌名 / 曲名：」后面的内容；
 - 识别 `歌手 - 歌名`、`歌名 / 歌手`、`歌名（歌手）` 等常见结构，并用简介里的「演唱 / 歌手」和「作词 / 作曲」署名排除人名；
-- 去掉 4K、1080P、MV、官方、完整版、翻唱、纯音乐、合集等标签；
+- 去掉 4K、1080P、MV、官方、完整版、翻唱、纯音乐、合集等标签，以及「2021官方生贺曲」「初投稿/食己」这类年份活动、投稿和制作人尾标；
+- 标题是「“一句歌词”【洛天依原创｜歌名】」这类结构时，从方括号的竖线后面取真正的歌名；
 - 遇到教程、直播、混剪、合集、歌单等不是单曲的视频，保持原视频标题；
 - 拿不准时保留原视频标题，不会硬猜。
 
-它只改 Folia 里显示的歌名；bvid、cid、音频流、字幕、收藏夹和推荐用的数据都不变。关掉开关后，新出现的歌曲会恢复显示视频原标题（已经在队列里的旧条目不会自动改名）。
+它只改 Folia 里显示的歌名；bvid、cid、音频流、字幕、收藏夹和推荐用的数据都不变。关掉开关后，新出现的歌曲会恢复显示视频原标题（已经在队列里的旧条目不会自动改名）。已经打开过的收藏夹/合集如果还显示旧标题，在命令面板运行「重新加载此合集」（或退出再进入该合集）即可按当前设置重新拉取。
 
 ### MV 模式
 

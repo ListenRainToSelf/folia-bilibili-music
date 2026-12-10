@@ -709,11 +709,18 @@ export default function activate(folium) {
     // ---- settings side effects ----------------------------------------
 
     let lastRecommendationKey = `${currentConfig.recTaste}|${currentConfig.recTags}`;
+    let recognitionApplied = currentConfig.recognizeSongTitle;
     const stopWatchingSettings = settingsSection.settings.onChange(() => {
         const next = readConfig();
         currentConfig = next;
         syncConfig();
         if (next.mvMode !== mvApplied) applyMvMode(next.mvMode);
+        if (next.recognizeSongTitle !== recognitionApplied) {
+            recognitionApplied = next.recognizeSongTitle;
+            // Lists already handed to the host keep the old display titles;
+            // let it refresh the views that came from this source.
+            sourceHandle.changed();
+        }
         const key = `${next.recTaste}|${next.recTags}`;
         if (key !== lastRecommendationKey) {
             lastRecommendationKey = key;
@@ -746,8 +753,8 @@ export default function activate(folium) {
     const commands = [];
     commands.push(folium.registries.commands.register({
         id: 'toggle-mv',
-        label: i18n.key('commands.toggleMv'),
-        description: i18n.key('commands.toggleMvDescription'),
+        label: labelOf('commands.toggleMv'),
+        description: labelOf('commands.toggleMvDescription'),
         keywords: ['bilibili', 'b站', 'mv', '视频', '背景'],
         async run() {
             if (!canSwitchBackground()) {
@@ -761,14 +768,14 @@ export default function activate(folium) {
     }));
     commands.push(folium.registries.commands.register({
         id: 'login-cookie',
-        label: i18n.key('commands.loginCookie'),
-        description: i18n.key('commands.loginCookieDescription'),
+        label: labelOf('commands.loginCookie'),
+        description: labelOf('commands.loginCookieDescription'),
         keywords: ['bilibili', 'b站', 'login', 'cookie', 'sessdata', '登录', '收藏夹'],
         params: [{
             key: 'cookie',
             type: 'text',
-            label: i18n.key('commands.loginCookieParam'),
-            placeholder: i18n.key('commands.loginCookiePlaceholder'),
+            label: labelOf('commands.loginCookieParam'),
+            placeholder: i18n.text('commands.loginCookiePlaceholder'),
             defaultValue: '',
         }],
         async run({ values }) {
@@ -785,8 +792,8 @@ export default function activate(folium) {
     }));
     commands.push(folium.registries.commands.register({
         id: 'refresh-favorites',
-        label: i18n.key('commands.refreshFavorites'),
-        description: i18n.key('commands.refreshFavoritesDescription'),
+        label: labelOf('commands.refreshFavorites'),
+        description: labelOf('commands.refreshFavoritesDescription'),
         keywords: ['bilibili', 'b站', '收藏夹', '刷新'],
         async run() {
             await call('refreshFavorites');
@@ -796,8 +803,8 @@ export default function activate(folium) {
     }));
     commands.push(folium.registries.commands.register({
         id: 'rebuild-recommendations',
-        label: i18n.key('commands.rebuildRecommendations'),
-        description: i18n.key('commands.rebuildRecommendationsDescription'),
+        label: labelOf('commands.rebuildRecommendations'),
+        description: labelOf('commands.rebuildRecommendationsDescription'),
         keywords: ['bilibili', 'b站', '推荐', '刷新'],
         async run() {
             await call('rebuildRecommendations');
@@ -806,8 +813,8 @@ export default function activate(folium) {
     }));
     commands.push(folium.registries.commands.register({
         id: 'clear-history',
-        label: i18n.key('commands.clearHistory'),
-        description: i18n.key('commands.clearHistoryDescription'),
+        label: labelOf('commands.clearHistory'),
+        description: labelOf('commands.clearHistoryDescription'),
         keywords: ['bilibili', 'b站', '历史', '清空'],
         async run() {
             await call('clearHistory');

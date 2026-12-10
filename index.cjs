@@ -177,7 +177,8 @@ const TITLE_VERSION_WORDS = [
     '合集', '歌单', '循环', '串烧', '教程', '教学', '演奏', '翻弹', '钢琴', '吉他',
     '小提琴', '古筝', '二胡', '笛子', '架子鼓', '女声', '男声', '童声', '合唱', '和声',
     '清唱', '卡拉ok', '原创曲', '原创歌曲', '原创音乐', '原创', '官方', '官方版', '官方mv',
-    '投稿', '搬运', '转载', '补档',
+    '投稿', '初投稿', '搬运', '转载', '补档', '生贺曲', '生贺', '拜年纪', '拜年祭',
+    '周年', '主题曲', '单品',
 ];
 const TITLE_LATIN_TAGS = [
     'mv', 'pv', 'op', 'ed', 'tv size', 'tvsize', 'cover', 'remix', 'live', 'acapella',
@@ -226,6 +227,7 @@ const TITLE_MODEL = {
         lastPart: 0.15,
         descLabel: 2.6,
         descQuote: 1.8,
+        tagGroupSong: 1.7,
         whole: 1.6,
         wholeSeparator: -1.8,
         markup: -1,
@@ -250,6 +252,8 @@ const TITLE_MODEL = {
         colon: -0.5,
         slash: -0.6,
         punctuation: -0.9,
+        lyricQuote: -2.2,
+        lyricSentence: -2.2,
         latinShort: -2.4,
         artistMatch: -2.2,
         personName: -0.9,
@@ -299,13 +303,18 @@ const titleTagHits = (text) => {
 };
 
 // True when the span is nothing but tags ("4K修复", "官方MV", "纯音乐").
+// A year or count attached to a tag ("2021官方生贺曲", "2024拜年纪单品")
+// is part of the tag, not the song; digits alone are not.
 const titleIsOnlyTags = (text) => {
     let rest = String(text || '').toLowerCase();
+    let hit = false;
     for (const word of TITLE_ALL_TAGS) {
         if (!titleWordMatch(rest, word)) continue;
+        hit = true;
         rest = rest.replace(new RegExp(escapeTitleRegex(word), 'gi'), ' ');
     }
-    rest = rest.replace(/[\s\-_/·:：,，.。!！?？+&×|｜[\]()（）《》「」『』"'“”]+/g, '');
+    if (hit) rest = rest.replace(/\d+/g, '');
+    rest = rest.replace(/[\s\-_/·:：,，.。!！?？+&×|｜[\]()（）《》「」『』"'“”…]+/g, '');
     return rest.length === 0;
 };
 
@@ -317,6 +326,14 @@ const titleGroupIsTag = (content) => {
     // "(Cover 某某)", "(feat. 某某)", "(Live ver.)" and friends are version
     // descriptors even though the name inside them is not a tag.
     if (/^(?:cover|翻唱|feat\.?|ft\.?|live|remix|prod\.?|official|mv|pv|伴奏|纯音乐|钢琴版|吉他版|合唱|女声|男声|童声)/i.test(value)) {
+        return true;
+    }
+    // "【初投稿/食己】", "【洛天依原创｜夏天偶尔被想起】": a tag list plus
+    // a short producer name. The first segment carries the descriptors, so
+    // this bracket is a label group rather than part of the song name.
+    const segments = value.split(/[｜|/／、]/).map((part) => part.trim()).filter(Boolean);
+    if (segments.length >= 2 && titleIsOnlyTags(segments[0])
+        && segments.slice(1).every((part) => part.length <= 8)) {
         return true;
     }
     if (/^\d+$/.test(value)) return true;
@@ -342,10 +359,10 @@ const TITLE_SURNAMES = new Set(
         .split(''),
 );
 const stripTrailingArtistGroup = (text) => {
-    const match = /\s*[（(]([^）)]{2,16})[）)]$/.exec(String(text || '').trim());
+    const match = /\s*[（(【\[]([^）)】\]]{1,16})[）)】\]]$/.exec(String(text || '').trim());
     if (!match) return null;
     const inner = match[1].trim();
-    if (!/^[\u3400-\u9fffA-Za-z][\u3400-\u9fffA-Za-z0-9·.\s]{1,14}$/.test(inner)) return null;
+    if (!/^[\u3400-\u9fffA-Za-z][\u3400-\u9fffA-Za-z0-9·.\s]{0,14}$/.test(inner)) return null;
     if (TITLE_ARTIST_GROUP_STOP.has(inner.toLowerCase())) return null;
     if (titleTagHits(inner).any) return null;
     const prefix = text.slice(0, match.index).trim();
@@ -388,6 +405,25 @@ const stripTrailingTitleTags = (text) => {
         if (value === before) break;
     }
     return value;
+};
+
+// "洛天依原创 文学少女的忧郁", "翻唱 起风了": a leading chain of Chinese
+// tag words followed by a separator is a label prefix, not the song name.
+const stripLeadingTitleTags = (text) => {
+    const value = String(text || '').trim();
+    let end = 0;
+    let count = 0;
+    for (let guard = 0; guard < 4; guard += 1) {
+        const word = TITLE_ALL_TAGS.find((tag) => /[\u3400-\u9fff]/.test(tag) && value.startsWith(tag, end));
+        if (!word) break;
+        end += word.length;
+        count += 1;
+    }
+    if (!count) return null;
+    const separator = /^[\s\-_/·:：|｜、,，]+/.exec(value.slice(end));
+    if (!separator && count < 2) return null;
+    const rest = value.slice(end + (separator ? separator[0].length : 0)).trim();
+    return rest.length >= 2 ? rest : null;
 };
 
 const cleanTitleCandidate = (input) => {
@@ -444,10 +480,16 @@ const titleCandidates = (title, description, uploader) => {
     for (const [pattern, source] of quotePatterns) {
         pattern.lastIndex = 0;
         let match;
-        const bar = rawTitle.search(/[|｜]/);
         while ((match = pattern.exec(rawTitle)) !== null) {
+            // A quote directly after a bar ("歌名 | “……”") is usually a
+            // lyric. A name between the bar and the quote ("主题曲｜歌手《歌名》")
+            // marks the quote as the song instead.
+            const before = rawTitle.slice(0, match.index);
+            const barPos = Math.max(before.lastIndexOf('|'), before.lastIndexOf('｜'));
+            const afterBar = barPos >= 0
+                && /^[\s,，.。!！?？;；:：、~～"'“”‘’\-–—]*$/.test(rawTitle.slice(barPos + 1, match.index));
             addTitleCandidate(candidates, match[1], source, source === 'quote'
-                ? { position: match.index, afterBar: bar >= 0 && match.index > bar }
+                ? { position: match.index, afterBar }
                 : {});
             if (candidates.length > 24) break;
         }
@@ -458,6 +500,16 @@ const titleCandidates = (title, description, uploader) => {
     if (quotes.length > 0) {
         const first = quotes.reduce((left, right) => (left.position <= right.position ? left : right));
         first.firstQuote = true;
+    }
+
+    // "“歌词”【洛天依原创｜夏天偶尔被想起】": inside a trailing label
+    // group the part after the bar is the song, the prefix is the label.
+    const trailingGroup = /\s*[【\[]([^】\]]{1,60})[】\]]\s*$/.exec(rawTitle);
+    if (trailingGroup) {
+        const groupParts = trailingGroup[1].split(/[｜|]/).map((part) => part.trim()).filter(Boolean);
+        if (groupParts.length >= 2 && titleIsOnlyTags(groupParts[0])) {
+            addTitleCandidate(candidates, groupParts.slice(1).join(' '), 'tagGroupSong');
+        }
     }
 
     // A quoted span after a bar is usually a lyric ("歌名 | “……”"), not the
@@ -483,6 +535,8 @@ const titleCandidates = (title, description, uploader) => {
     addTitleCandidate(candidates, strippedTitle, 'whole', {
         hasSeparator: parts.length > 1,
     });
+    const leadingStripped = stripLeadingTitleTags(strippedTitle);
+    if (leadingStripped) addTitleCandidate(candidates, leadingStripped, 'whole');
     const noteDash = /——|--/.exec(strippedTitle);
     if (noteDash) {
         addTitleCandidate(candidates, strippedTitle.slice(0, noteDash.index), 'whole');
@@ -554,6 +608,7 @@ const scoreTitleCandidate = (candidate, context) => {
         if (candidate.afterBar) score += weights.afterBar;
     } else if (source === 'corner') score += weights.corner;
     else if (source === 'bracket') score += weights.bracket;
+    else if (source === 'tagGroupSong') score += weights.tagGroupSong;
     else if (source === 'separator') {
         score += weights.separator;
         if (candidate.partIndex === 0) score += weights.firstPart;
@@ -563,6 +618,11 @@ const scoreTitleCandidate = (candidate, context) => {
         score += weights.whole;
         if (candidate.hasSeparator) score += weights.wholeSeparator;
         if (candidate.artistGroup) score += weights.artistGroup;
+    }
+    // A long sentence with a comma or full stop is usually a lyric line or
+    // a video slogan, not a song name. Explicit description labels are exempt.
+    if (source !== 'descLabel' && text.length >= 12 && /[，,。；;]/.test(text)) {
+        score += source === 'quote' || source === 'descQuote' ? weights.lyricQuote : weights.lyricSentence;
     }
     if (/[《》【】「」『』“”()（）——]/.test(text)) score += weights.markup;
 
@@ -1056,7 +1116,6 @@ module.exports = function activate(api) {
         wbiAt: 0,
     };
 
-    const songCache = new Map();
     const viewCache = new Map();
     const audioCache = new Map();
     const videoCache = new Map();
@@ -1516,7 +1575,6 @@ module.exports = function activate(api) {
             durationSec,
         };
         lruSet(viewCache, key, result, 500);
-        lruSet(songCache, `bv:${key}`, songFromItem(result), 1000);
         return result;
     };
 
@@ -3170,34 +3228,38 @@ module.exports = function activate(api) {
     });
 
     handle('getSong', async (id) => {
-        const key = String(id || '');
-        const cached = songCache.get(key);
-        if (cached && cached.data && Number(cached.data.cid) > 0) return cached;
-        const bvid = parseBvid(key);
+        await ensureLoaded();
+        const bvid = parseBvid(String(id || ''));
         if (!bvid) return null;
+        // Always rebuild from the raw view. The stored song object would
+        // keep a title recognized under an older setting (for example the
+        // original video title cached before the switch was turned on).
+        const cached = cacheGet(viewCache, bvid, 10 * 60 * 1000);
+        if (cached) return songFromItem(cached);
         try {
-            const view = await getView(bvid);
-            return songFromItem(view);
+            return songFromItem(await getView(bvid));
         } catch {
-            return cached || null;
+            const fallback = cacheGet(viewCache, bvid, 10 * 60 * 1000);
+            return fallback ? songFromItem(fallback) : null;
         }
     });
 
     handle('getSongs', async (ids) => {
+        await ensureLoaded();
         const list = Array.isArray(ids) ? ids.slice(0, SONGS_PER_REQUEST) : [];
         const output = [];
         for (let index = 0; index < list.length; index += 4) {
             const chunk = list.slice(index, index + 4);
             const values = await Promise.all(chunk.map(async (id) => {
-                const key = String(id || '');
-                const cached = songCache.get(key);
-                if (cached && cached.data && Number(cached.data.cid) > 0) return cached;
-                const bvid = parseBvid(key);
+                const bvid = parseBvid(String(id || ''));
                 if (!bvid) return null;
+                const cached = cacheGet(viewCache, bvid, 10 * 60 * 1000);
+                if (cached) return songFromItem(cached);
                 try {
                     return songFromItem(await getView(bvid));
                 } catch {
-                    return cached || null;
+                    const fallback = cacheGet(viewCache, bvid, 10 * 60 * 1000);
+                    return fallback ? songFromItem(fallback) : null;
                 }
             }));
             output.push(...values);
