@@ -48,8 +48,8 @@
     "recTagsDescription": "用逗号分隔，例如：华语流行, 纯音乐, 古风, 电子, 洛天依。推荐会用这些标签搜索并加权。",
     "useBiliFeed": "参考 B 站首页推荐",
     "useBiliFeedDescription": "登录后把 B 站自己的首页推荐作为候选之一，再过滤出音乐类视频。关闭后只使用本模组的推荐算法。",
-    "recognizeSongTitle": "识别视频标题里的歌名",
-    "recognizeSongTitleDescription": "用内置的轻量标题模型分析视频标题和简介（例如「【4K】歌手 - 歌名（官方MV）」或简介里的「歌名：」），把 Folia 里显示的名称尽量还原成歌名。只改显示名，播放、字幕、收藏和推荐用的 bvid 都不变；模型不确定时保留原视频标题。"
+    "recognizeSongTitle": "识别标题和 UP 主评论里的歌名",
+    "recognizeSongTitleDescription": "用内置的轻量标题模型分析视频标题和简介（例如「【4K】歌手 - 歌名（官方MV）」或简介里的「歌名：」），把 Folia 里显示的名称尽量还原成歌名。标题和简介里都找不到时，会读取 UP 主自己在这条视频下的置顶或首条评论（只读取作者评论，内容缓存在本地）。只改显示名，播放、字幕、收藏和推荐用的 bvid 都不变；模型不确定时保留原视频标题。"
   },
   "commands": {
     "toggleMv": "B站：切换 MV 模式",
@@ -57,6 +57,12 @@
     "toggleMvOn": "MV 模式已开启：播放页背景将显示 B 站视频",
     "toggleMvOff": "MV 模式已关闭，已恢复原来的背景",
     "toggleMvUnsupported": "当前 Folia 版本不支持自动切换背景，请在背景选择器里手动选择「哔哩哔哩 MV」。",
+    "toggleMvFullscreen": "B站：全屏 MV",
+    "toggleMvFullscreenDescription": "打开或退出覆盖整个播放页的全屏 MV 画面。",
+    "fullscreenOn": "已进入全屏 MV",
+    "fullscreenOff": "已退出全屏 MV",
+    "fullscreenNotBilibili": "当前歌曲不是 B 站视频",
+    "fullscreenUnsupported": "当前 Folia 版本不支持全屏 MV 图层",
     "loginCookie": "B站：用 Cookie 登录（SESSDATA）",
     "loginCookieDescription": "粘贴浏览器里 www.bilibili.com 的 Cookie（至少包含 SESSDATA），用于同步收藏夹。",
     "loginCookieParam": "Cookie",
@@ -72,6 +78,23 @@
     "clearHistory": "B站：清空本地收听历史",
     "clearHistoryDescription": "只清空本模组记录的播放历史，不影响 B 站账号。",
     "clearHistoryDone": "本地收听历史已清空"
+  },
+  "progress": {
+    "mv": "MV 模式",
+    "mvOn": "打开 MV 模式",
+    "mvOff": "关闭 MV 模式",
+    "fullscreen": "全屏 MV",
+    "fullscreenExit": "退出全屏 MV",
+    "notBilibili": "当前歌曲不是 B 站视频",
+    "mvUnsupported": "当前 Folia 版本不支持切换 MV 背景",
+    "fullscreenUnsupported": "当前 Folia 版本不支持全屏 MV"
+  },
+  "fullscreen": {
+    "close": "退出全屏",
+    "loading": "正在加载 MV…",
+    "noVideo": "该视频没有可用的 MV 画面",
+    "play": "播放",
+    "pause": "暂停"
   },
   "explore": {
     "continue": "继续听",

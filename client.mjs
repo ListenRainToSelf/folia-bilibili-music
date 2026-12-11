@@ -445,6 +445,28 @@ export default function activate(folium) {
         }
     };
 
+    // Fullscreen is a stage layer, independent of the background picker. The
+    // state lives here so the progress buttons, the background and the layer
+    // all agree on whether the MV picture is covering the player.
+    let mvFullscreenActive = false;
+    const mvFullscreenListeners = new Set();
+    const onMvFullscreen = (listener) => {
+        mvFullscreenListeners.add(listener);
+        return () => mvFullscreenListeners.delete(listener);
+    };
+    const setMvFullscreen = (value) => {
+        const next = value === true;
+        if (mvFullscreenActive === next) return;
+        mvFullscreenActive = next;
+        for (const listener of [...mvFullscreenListeners]) {
+            try {
+                listener(next);
+            } catch (error) {
+                folium.log.warn('[Bilibili] fullscreen listener failed', error);
+            }
+        }
+    };
+
     let mvApplied = false;
     let applyingMv = false;
     let previousBackground = readStore('mvPrevious', '');
@@ -465,6 +487,7 @@ export default function activate(folium) {
                 mvApplied = true;
                 return true;
             }
+            if (mvFullscreenActive) setMvFullscreen(false);
             if (current === MV_BACKGROUND_ID) {
                 let restore = typeof previousBackground === 'string' ? previousBackground : '';
                 const available = availableBackgroundIds();
@@ -625,6 +648,12 @@ export default function activate(folium) {
                 if (video.src) resetVideo();
                 return;
             }
+            // The fullscreen layer draws its own copy of the video; keep the
+            // background from decoding the same stream a second time.
+            if (mvFullscreenActive) {
+                if (!video.paused) video.pause();
+                return;
+            }
             let state = null;
             try {
                 state = folium.playback.getState();
@@ -667,11 +696,21 @@ export default function activate(folium) {
 
         const stopTimer = context.every(500, tick);
         const offSettings = settingsSection.settings.onChange(updateDim);
+        const offFullscreen = onMvFullscreen((active) => {
+            if (active && !video.paused) {
+                try {
+                    video.pause();
+                } catch {
+                    // ignore
+                }
+            }
+        });
         const offDispose = context.onDispose(() => {
             disposed = true;
             try {
                 stopTimer();
                 offSettings();
+                offFullscreen();
                 offDispose();
             } catch {
                 // ignore
@@ -692,6 +731,7 @@ export default function activate(folium) {
             try {
                 stopTimer();
                 offSettings();
+                offFullscreen();
                 offDispose();
             } catch {
                 // ignore
@@ -711,6 +751,553 @@ export default function activate(folium) {
         order: 420,
         mount: (container, context) => createMvBackground(container, context),
     });
+
+    // ---- fullscreen MV and player-page shortcuts -----------------------
+    //
+    // The fullscreen picture is a stage layer in `app.overlay`: it covers the
+    // player chrome and the lyrics, but it is still only a picture. The host
+    // keeps playing the audio, so the equalizer, lyrics cache and every other
+    // playback behaviour stay on the host's own path.
+
+    const MVFS = 'bili-mvfs';
+    const MV_ICONS = {
+        video: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="14" height="14" rx="2"/><path d="m22 7-6 5 6 5V7Z"/></svg>',
+        maximize: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>',
+        minimize: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M16 3v3a2 2 0 0 0 2 2h3"/><path d="M8 21v-3a2 2 0 0 0-2-2H3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>',
+        play: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>',
+        pause: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>',
+        close: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+    };
+
+    const formatClock = (seconds) => {
+        const total = Math.max(0, Math.floor(Number(seconds) || 0));
+        return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+    };
+
+    const fullscreenSupported = Boolean(folium.registries.stageLayers && folium.registries.stageLayers.register);
+    const progressRegistry = folium.registries.progressButtons;
+
+    const createMvFullscreen = (container, context) => {
+        const doc = container.ownerDocument || document;
+        const root = doc.createElement('div');
+        root.className = `${MVFS}-root`;
+        root.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:none;overflow:hidden;background:#000;color:#fff;pointer-events:auto;';
+        const style = doc.createElement('style');
+        style.textContent = `
+            .${MVFS}-root, .${MVFS}-root * { box-sizing: border-box; }
+            .${MVFS}-cover { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(36px) brightness(.35); transform: scale(1.12); opacity: .7; transition: opacity .4s ease; }
+            .${MVFS}-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; opacity: 0; transition: opacity .35s ease; }
+            .${MVFS}-top { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 22px 42px; background: linear-gradient(180deg, rgba(0,0,0,.72), rgba(0,0,0,0)); }
+            .${MVFS}-meta { display: flex; align-items: center; gap: 12px; min-width: 0; }
+            .${MVFS}-badge { flex: none; font-size: 11px; font-weight: 700; letter-spacing: .08em; padding: 3px 7px; border-radius: 5px; background: #fb7299; color: #fff; }
+            .${MVFS}-text { min-width: 0; }
+            .${MVFS}-title { font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60vw; }
+            .${MVFS}-artist { font-size: 12px; opacity: .68; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60vw; }
+            .${MVFS}-btn { all: unset; box-sizing: border-box; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: rgba(255,255,255,.13); color: #fff; cursor: pointer; transition: background .15s ease, transform .15s ease; }
+            .${MVFS}-btn:hover { background: rgba(255,255,255,.24); transform: scale(1.05); }
+            .${MVFS}-btn:active { transform: scale(.96); }
+            .${MVFS}-btn svg { width: 20px; height: 20px; }
+            .${MVFS}-bottom { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 8px; padding: 42px 22px 20px; background: linear-gradient(0deg, rgba(0,0,0,.78), rgba(0,0,0,0)); }
+            .${MVFS}-row { display: flex; align-items: center; gap: 12px; }
+            .${MVFS}-seek { flex: 1; appearance: none; height: 4px; border-radius: 2px; background: rgba(255,255,255,.3); outline: none; cursor: pointer; accent-color: #fb7299; }
+            .${MVFS}-seek::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px rgba(251,114,153,.35); }
+            .${MVFS}-time { font-variant-numeric: tabular-nums; font-size: 12px; opacity: .8; min-width: 92px; }
+            .${MVFS}-status { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 10px 16px; border-radius: 10px; background: rgba(0,0,0,.55); font-size: 13px; color: rgba(255,255,255,.82); display: none; pointer-events: none; }
+            .${MVFS}-center { all: unset; box-sizing: border-box; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: grid; place-items: center; width: 64px; height: 64px; border-radius: 50%; background: rgba(0,0,0,.42); color: #fff; cursor: pointer; opacity: 0; transition: opacity .2s ease; pointer-events: none; }
+            .${MVFS}-center.is-paused { opacity: 1; pointer-events: auto; }
+            .${MVFS}-center svg { width: 28px; height: 28px; }
+        `;
+        const cover = doc.createElement('img');
+        cover.className = `${MVFS}-cover`;
+        cover.alt = '';
+        const video = doc.createElement('video');
+        video.className = `${MVFS}-video`;
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = 'auto';
+        video.setAttribute('playsinline', '');
+        const top = doc.createElement('div');
+        top.className = `${MVFS}-top`;
+        const meta = doc.createElement('div');
+        meta.className = `${MVFS}-meta`;
+        const badge = doc.createElement('span');
+        badge.className = `${MVFS}-badge`;
+        badge.textContent = 'MV';
+        const textWrap = doc.createElement('div');
+        textWrap.className = `${MVFS}-text`;
+        const title = doc.createElement('div');
+        title.className = `${MVFS}-title`;
+        const artist = doc.createElement('div');
+        artist.className = `${MVFS}-artist`;
+        textWrap.append(title, artist);
+        meta.append(badge, textWrap);
+        const close = doc.createElement('button');
+        close.type = 'button';
+        close.className = `${MVFS}-btn`;
+        close.innerHTML = MV_ICONS.close;
+        close.title = i18n.text('fullscreen.close');
+        close.setAttribute('aria-label', close.title);
+        top.append(meta, close);
+        const bottom = doc.createElement('div');
+        bottom.className = `${MVFS}-bottom`;
+        const seek = doc.createElement('input');
+        seek.type = 'range';
+        seek.min = '0';
+        seek.max = '1';
+        seek.step = '0.1';
+        seek.className = `${MVFS}-seek`;
+        const row = doc.createElement('div');
+        row.className = `${MVFS}-row`;
+        const play = doc.createElement('button');
+        play.type = 'button';
+        play.className = `${MVFS}-btn`;
+        play.innerHTML = MV_ICONS.play;
+        play.title = i18n.text('fullscreen.play');
+        play.setAttribute('aria-label', play.title);
+        const time = doc.createElement('span');
+        time.className = `${MVFS}-time`;
+        time.textContent = '0:00 / 0:00';
+        row.append(play, time);
+        bottom.append(seek, row);
+        const status = doc.createElement('div');
+        status.className = `${MVFS}-status`;
+        const center = doc.createElement('button');
+        center.type = 'button';
+        center.className = `${MVFS}-center is-paused`;
+        center.innerHTML = MV_ICONS.play;
+        center.title = i18n.text('fullscreen.play');
+        center.setAttribute('aria-label', center.title);
+        root.append(cover, video, center, top, bottom, status);
+        container.append(style, root);
+
+        let disposed = false;
+        let visible = false;
+        let loadedId = '';
+        let loadingId = '';
+        let loadToken = 0;
+        let seekValue = null;
+        let lastMetaKey = '';
+        let syncTimer = null;
+
+        const getState = () => {
+            try {
+                return folium.playback.getState();
+            } catch {
+                return null;
+            }
+        };
+        const ourSong = (song) => Boolean(song && song.source === sourceHandle.id);
+        const setStatus = (key) => {
+            if (!key) {
+                status.style.display = 'none';
+                return;
+            }
+            status.textContent = i18n.text(key);
+            status.style.display = 'block';
+        };
+        const setPlayIcon = (playing) => {
+            play.innerHTML = playing ? MV_ICONS.pause : MV_ICONS.play;
+            center.innerHTML = playing ? MV_ICONS.pause : MV_ICONS.play;
+            center.classList.toggle('is-paused', !playing);
+            const label = i18n.text(playing ? 'fullscreen.pause' : 'fullscreen.play');
+            play.title = label;
+            play.setAttribute('aria-label', label);
+            center.title = label;
+            center.setAttribute('aria-label', label);
+        };
+        const updateMeta = (song) => {
+            const artists = Array.isArray(song.artists)
+                ? song.artists.map((entry) => entry && entry.name).filter(Boolean).join(' · ')
+                : '';
+            const coverUrl = song.coverUrl
+                || (context && typeof context.getCoverUrl === 'function' ? context.getCoverUrl() : '')
+                || '';
+            const key = `${song.id || ''}|${song.title || ''}|${artists}|${coverUrl}`;
+            if (key === lastMetaKey) return;
+            lastMetaKey = key;
+            title.textContent = song.title || '';
+            artist.textContent = artists || (song.data && song.data.author) || '';
+            if (coverUrl) {
+                cover.src = coverUrl;
+                cover.style.display = 'block';
+            } else {
+                cover.removeAttribute('src');
+                cover.style.display = 'none';
+            }
+        };
+        const unloadVideo = () => {
+            loadedId = '';
+            loadingId = '';
+            loadToken += 1;
+            try {
+                video.pause();
+                video.removeAttribute('src');
+                video.load();
+            } catch {
+                // ignore
+            }
+            video.style.opacity = '0';
+        };
+        const tryPlay = (url, backups, songId, token) => new Promise((resolve) => {
+            if (disposed || !visible || token !== loadToken) {
+                resolve(false);
+                return;
+            }
+            let settled = false;
+            const cleanup = () => {
+                video.removeEventListener('loadeddata', onReady);
+                video.removeEventListener('error', onError);
+            };
+            const onReady = () => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                resolve(true);
+            };
+            const onError = () => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                if (backups.length > 0) {
+                    tryPlay(backups.shift(), backups, songId, token).then(resolve);
+                } else {
+                    resolve(false);
+                }
+            };
+            video.addEventListener('loadeddata', onReady, { once: true });
+            video.addEventListener('error', onError, { once: true });
+            video.src = url;
+            video.load();
+            const started = video.play();
+            if (started && typeof started.catch === 'function') started.catch(() => undefined);
+        });
+        const loadVideo = async (song) => {
+            if (disposed || !visible || !song || !ourSong(song)) return;
+            if (loadedId === song.id || loadingId === song.id) return;
+            loadingId = song.id;
+            const token = ++loadToken;
+            setStatus('fullscreen.loading');
+            video.style.opacity = '0';
+            cover.style.opacity = '.7';
+            try {
+                const source = await call('getVideoSource', song);
+                if (disposed || !visible || token !== loadToken) return;
+                if (!source || !source.url) {
+                    setStatus('fullscreen.noVideo');
+                    return;
+                }
+                const backups = Array.isArray(source.backupUrls) ? source.backupUrls.slice() : [];
+                const ok = await tryPlay(source.url, backups, song.id, token);
+                if (disposed || !visible || token !== loadToken) return;
+                if (ok) {
+                    loadedId = song.id;
+                    video.style.opacity = '1';
+                    cover.style.opacity = '.2';
+                    setStatus('');
+                } else {
+                    setStatus('fullscreen.noVideo');
+                    video.style.opacity = '0';
+                    cover.style.opacity = '.7';
+                    folium.log.warn(`[Bilibili] no fullscreen MV picture for ${song.id}`);
+                }
+            } catch (error) {
+                if (token === loadToken) {
+                    setStatus('fullscreen.noVideo');
+                    folium.log.warn(`[Bilibili] fullscreen MV lookup failed: ${error && error.message ? error.message : error}`);
+                }
+            } finally {
+                if (loadingId === song.id) loadingId = '';
+            }
+        };
+        const sync = () => {
+            if (disposed || !visible) return;
+            const state = getState();
+            const song = state && state.song;
+            if (!ourSong(song)) {
+                setMvFullscreen(false);
+                return;
+            }
+            updateMeta(song);
+            if (song.id !== loadedId && song.id !== loadingId) void loadVideo(song);
+            const playing = state.state === 'playing';
+            setPlayIcon(playing);
+            const duration = Number(state.duration) || Number(video.duration) || 0;
+            if (seekValue === null && duration > 0) {
+                const max = String(duration);
+                if (seek.max !== max) seek.max = max;
+                const value = String(Math.min(duration, Math.max(0, Number(state.position) || 0)));
+                if (seek.value !== value) seek.value = value;
+                time.textContent = `${formatClock(state.position)} / ${formatClock(duration)}`;
+            }
+            if (loadedId === song.id) {
+                const videoDuration = Number(video.duration);
+                let target = Math.max(0, Number(state.position) || 0);
+                if (Number.isFinite(videoDuration) && videoDuration > 1 && target > videoDuration + 0.5) {
+                    target %= videoDuration;
+                }
+                if (seekValue === null && Math.abs(video.currentTime - target) > 0.8) {
+                    try {
+                        video.currentTime = target;
+                    } catch {
+                        // ignore
+                    }
+                }
+                if (playing) {
+                    if (video.paused) {
+                        const started = video.play();
+                        if (started && typeof started.catch === 'function') started.catch(() => undefined);
+                    }
+                } else if (!video.paused) {
+                    video.pause();
+                }
+            }
+        };
+        const show = () => {
+            if (disposed) return;
+            const state = getState();
+            const song = state && state.song;
+            if (!ourSong(song)) {
+                setMvFullscreen(false);
+                return;
+            }
+            visible = true;
+            root.style.display = 'block';
+            updateMeta(song);
+            sync();
+        };
+        const hide = () => {
+            visible = false;
+            root.style.display = 'none';
+            unloadVideo();
+            setStatus('');
+        };
+
+        play.addEventListener('click', () => {
+            try {
+                folium.playback.toggle();
+            } catch {
+                // ignore
+            }
+            sync();
+        });
+        center.addEventListener('click', () => {
+            try {
+                folium.playback.toggle();
+            } catch {
+                // ignore
+            }
+            sync();
+        });
+        video.addEventListener('click', () => {
+            try {
+                folium.playback.toggle();
+            } catch {
+                // ignore
+            }
+            sync();
+        });
+        close.addEventListener('click', () => setMvFullscreen(false));
+        seek.addEventListener('pointerdown', () => {
+            seekValue = Number(seek.value) || 0;
+        });
+        seek.addEventListener('input', () => {
+            seekValue = Number(seek.value) || 0;
+            time.textContent = `${formatClock(seekValue)} / ${formatClock(Number(seek.max) || 0)}`;
+        });
+        const commitSeek = () => {
+            if (seekValue === null) return;
+            const value = seekValue;
+            seekValue = null;
+            try {
+                folium.playback.seek(value);
+            } catch {
+                // ignore
+            }
+            sync();
+        };
+        seek.addEventListener('change', commitSeek);
+        seek.addEventListener('pointerup', commitSeek);
+        const onKeyDown = (event) => {
+            if (!visible || event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            setMvFullscreen(false);
+        };
+        doc.addEventListener('keydown', onKeyDown, true);
+
+        const eventOffs = ['playback.songChanged', 'playback.stateChanged', 'playback.seeked'].map((type) => folium.events.on(type, sync));
+        const offFullscreen = onMvFullscreen((active) => {
+            if (active) show();
+            else hide();
+        });
+        syncTimer = setInterval(sync, 250);
+        if (mvFullscreenActive) show();
+
+        return () => {
+            disposed = true;
+            offFullscreen();
+            eventOffs.forEach((off) => off());
+            clearInterval(syncTimer);
+            doc.removeEventListener('keydown', onKeyDown, true);
+            hide();
+            try {
+                root.remove();
+                style.remove();
+            } catch {
+                // ignore
+            }
+        };
+    };
+
+    const createMvProgressButton = (kind) => (container, ctx) => {
+        const doc = container.ownerDocument || document;
+        const button = doc.createElement('button');
+        button.type = 'button';
+        button.style.cssText = 'all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;transition:opacity 120ms,transform 120ms;';
+        const icon = doc.createElement('span');
+        icon.style.cssText = 'display:flex;align-items:center;justify-content:center;width:15px;height:15px;transition:transform 120ms;';
+        button.append(icon);
+        container.style.cssText = 'display:flex;align-items:center;justify-content:center;width:22px;height:22px;';
+        container.append(button);
+        let hovered = false;
+        let disposed = false;
+
+        const relevantSong = () => {
+            const state = getStateSafe();
+            return Boolean(state && state.song && state.song.source === sourceHandle.id);
+        };
+        const getStateSafe = () => {
+            try {
+                return folium.playback.getState();
+            } catch {
+                return null;
+            }
+        };
+        const label = () => {
+            if (kind === 'toggle') {
+                const mode = settingsSection.settings.get().mvMode === true;
+                return i18n.text(mode ? 'progress.mvOff' : 'progress.mvOn');
+            }
+            return i18n.text(mvFullscreenActive ? 'progress.fullscreenExit' : 'progress.fullscreen');
+        };
+        const paint = () => {
+            if (disposed) return;
+            const relevant = relevantSong();
+            const mode = settingsSection.settings.get().mvMode === true;
+            const active = kind === 'toggle' ? mode && relevant : mvFullscreenActive;
+            const colors = ctx && typeof ctx.getColors === 'function' ? ctx.getColors() : null;
+            const color = colors && colors.text ? colors.text : 'currentColor';
+            button.disabled = !relevant;
+            button.style.cursor = relevant ? 'pointer' : 'not-allowed';
+            button.style.opacity = relevant ? (hovered || active ? '1' : '.72') : '.28';
+            icon.style.transform = active ? 'scale(1.06)' : 'scale(1)';
+            icon.style.color = active ? '#fb7299' : color;
+            if (kind === 'fullscreen') icon.innerHTML = mvFullscreenActive ? MV_ICONS.minimize : MV_ICONS.maximize;
+            else icon.innerHTML = MV_ICONS.video;
+            const title = label();
+            button.title = title;
+            button.setAttribute('aria-label', title);
+        };
+        const toggleMv = () => {
+            if (!relevantSong()) {
+                folium.ui.toast(i18n.text('progress.notBilibili'), { type: 'info', durationMs: 1600 });
+                return;
+            }
+            if (!canSwitchBackground()) {
+                folium.ui.toast(i18n.text('progress.mvUnsupported'), { type: 'info', durationMs: 2000 });
+                return;
+            }
+            const next = settingsSection.settings.get().mvMode !== true;
+            settingsSection.settings.set({ mvMode: next });
+            applyMvMode(next);
+            if (!next) setMvFullscreen(false);
+        };
+        const toggleFullscreen = () => {
+            if (!fullscreenSupported) {
+                folium.ui.toast(i18n.text('progress.fullscreenUnsupported'), { type: 'info', durationMs: 2000 });
+                return;
+            }
+            if (mvFullscreenActive) {
+                setMvFullscreen(false);
+                return;
+            }
+            if (!relevantSong()) {
+                folium.ui.toast(i18n.text('progress.notBilibili'), { type: 'info', durationMs: 1600 });
+                return;
+            }
+            if (settingsSection.settings.get().mvMode !== true) {
+                settingsSection.settings.set({ mvMode: true });
+                applyMvMode(true);
+            }
+            try {
+                if (folium.ui && typeof folium.ui.navigate === 'function') folium.ui.navigate('player');
+            } catch {
+                // ignore
+            }
+            setMvFullscreen(true);
+        };
+        button.addEventListener('mouseenter', () => {
+            hovered = true;
+            paint();
+        });
+        button.addEventListener('mouseleave', () => {
+            hovered = false;
+            paint();
+        });
+        button.addEventListener('click', () => {
+            if (kind === 'toggle') toggleMv();
+            else toggleFullscreen();
+        });
+
+        const offColors = ctx && typeof ctx.onChange === 'function' ? ctx.onChange(paint) : () => {};
+        const eventOffs = ['playback.songChanged', 'playback.stateChanged'].map((type) => folium.events.on(type, paint));
+        const offSettings = settingsSection.settings.onChange(paint);
+        const offFullscreen = onMvFullscreen(paint);
+        paint();
+
+        return () => {
+            disposed = true;
+            offColors();
+            eventOffs.forEach((off) => off());
+            offSettings();
+            offFullscreen();
+            button.remove();
+        };
+    };
+
+    const progressHandles = [];
+    if (progressRegistry && typeof progressRegistry.register === 'function') {
+        progressHandles.push(progressRegistry.register({
+            id: 'mv-toggle',
+            slot: 'progress.trailing',
+            order: 530,
+            hideWhenCollapsed: false,
+            mount: createMvProgressButton('toggle'),
+        }));
+        if (fullscreenSupported) {
+            progressHandles.push(progressRegistry.register({
+                id: 'mv-fullscreen',
+                slot: 'progress.trailing',
+                order: 540,
+                hideWhenCollapsed: false,
+                mount: createMvProgressButton('fullscreen'),
+            }));
+        }
+    }
+
+    let fullscreenLayer = null;
+    if (fullscreenSupported) {
+        fullscreenLayer = folium.registries.stageLayers.register({
+            id: 'mv-fullscreen',
+            slot: 'app.overlay',
+            order: 900,
+            interactive: false,
+            mount: (container, context) => {
+                if (!container || (context && (context.staticMode || context.isPreview))) return () => {};
+                return createMvFullscreen(container, context);
+            },
+        });
+    }
 
     // ---- settings side effects ----------------------------------------
 
@@ -748,6 +1335,7 @@ export default function activate(folium) {
                 settingsSection.settings.set({ mvMode: true });
             } else if (background !== MV_BACKGROUND_ID && mvMode) {
                 settingsSection.settings.set({ mvMode: false });
+                if (mvFullscreenActive) setMvFullscreen(false);
             }
         });
     } catch {
@@ -769,7 +1357,43 @@ export default function activate(folium) {
             const next = settingsSection.settings.get().mvMode !== true;
             settingsSection.settings.set({ mvMode: next });
             applyMvMode(next);
+            if (!next) setMvFullscreen(false);
             return { message: i18n.text(next ? 'commands.toggleMvOn' : 'commands.toggleMvOff') };
+        },
+    }));
+    commands.push(folium.registries.commands.register({
+        id: 'toggle-mv-fullscreen',
+        label: labelOf('commands.toggleMvFullscreen'),
+        description: labelOf('commands.toggleMvFullscreenDescription'),
+        keywords: ['bilibili', 'b站', 'mv', '全屏', 'fullscreen', '视频'],
+        async run() {
+            if (!fullscreenSupported) {
+                return { message: i18n.text('commands.fullscreenUnsupported') };
+            }
+            if (mvFullscreenActive) {
+                setMvFullscreen(false);
+                return { message: i18n.text('commands.fullscreenOff') };
+            }
+            let state = null;
+            try {
+                state = folium.playback.getState();
+            } catch {
+                state = null;
+            }
+            if (!state || !state.song || state.song.source !== sourceHandle.id) {
+                return { message: i18n.text('commands.fullscreenNotBilibili') };
+            }
+            if (settingsSection.settings.get().mvMode !== true) {
+                settingsSection.settings.set({ mvMode: true });
+                applyMvMode(true);
+            }
+            try {
+                if (folium.ui && typeof folium.ui.navigate === 'function') folium.ui.navigate('player');
+            } catch {
+                // ignore
+            }
+            setMvFullscreen(true);
+            return { message: i18n.text('commands.fullscreenOn') };
         },
     }));
     commands.push(folium.registries.commands.register({
@@ -838,8 +1462,11 @@ export default function activate(folium) {
 
     return () => {
         try {
+            if (mvFullscreenActive) setMvFullscreen(false);
             stopWatchingSettings();
             if (offBackground) offBackground();
+            progressHandles.forEach((handle) => handle.unregister());
+            if (fullscreenLayer) fullscreenLayer.unregister();
             commands.forEach((command) => command.unregister());
             settingsSection.unregister();
             sourceHandle.unregister();

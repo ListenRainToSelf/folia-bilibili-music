@@ -48,8 +48,8 @@
     "recTagsDescription": "Comma-separated, e.g. mandopop, instrumental, guofeng, electronic. Used for weighted searches.",
     "useBiliFeed": "Use Bilibili home feed",
     "useBiliFeedDescription": "After signing in, use Bilibili's own home recommendations as one candidate source, filtered to music. Turn off to use only this mod's algorithm.",
-    "recognizeSongTitle": "Recognize song names in video titles",
-    "recognizeSongTitleDescription": "Runs the built-in tiny title model over the video title and description (e.g. \"[4K] Artist - Song (Official MV)\" or a \"Song:\" line in the description) and shows the song name in Folia when it is confident. Only the displayed label changes: playback, subtitles, favorites and the bvid used for recommendations stay the same; when unsure, the original video title is kept."
+    "recognizeSongTitle": "Recognize song names in titles and uploader comments",
+    "recognizeSongTitleDescription": "Runs the built-in tiny title model over the video title and description (e.g. \"[4K] Artist - Song (Official MV)\" or a \"Song:\" line in the description) and shows the song name in Folia when it is confident. When neither the title nor the description names the song, it reads the video owner's own pinned/first comment (owner comments only; cached locally). Only the displayed label changes: playback, subtitles, favorites and the bvid used for recommendations stay the same; when unsure, the original video title is kept."
   },
   "commands": {
     "toggleMv": "Bilibili: Toggle MV mode",
@@ -57,6 +57,12 @@
     "toggleMvOn": "MV mode on: the player background will show the Bilibili video",
     "toggleMvOff": "MV mode off, previous background restored",
     "toggleMvUnsupported": "This Folia version cannot switch backgrounds automatically. Pick “Bilibili MV” in the background picker.",
+    "toggleMvFullscreen": "Bilibili: Fullscreen MV",
+    "toggleMvFullscreenDescription": "Open or leave a fullscreen MV picture covering the whole player page.",
+    "fullscreenOn": "Fullscreen MV opened",
+    "fullscreenOff": "Fullscreen MV closed",
+    "fullscreenNotBilibili": "The current song is not a Bilibili video",
+    "fullscreenUnsupported": "This Folia version cannot show the fullscreen MV layer",
     "loginCookie": "Bilibili: Sign in with Cookie (SESSDATA)",
     "loginCookieDescription": "Paste cookies from www.bilibili.com (SESSDATA required) to sync favorites.",
     "loginCookieParam": "Cookie",
@@ -72,6 +78,23 @@
     "clearHistory": "Bilibili: Clear local listening history",
     "clearHistoryDescription": "Clears only this mod's local history; your Bilibili account is untouched.",
     "clearHistoryDone": "Local listening history cleared"
+  },
+  "progress": {
+    "mv": "MV mode",
+    "mvOn": "Turn on MV mode",
+    "mvOff": "Turn off MV mode",
+    "fullscreen": "Fullscreen MV",
+    "fullscreenExit": "Exit fullscreen MV",
+    "notBilibili": "The current song is not a Bilibili video",
+    "mvUnsupported": "This Folia version cannot switch the MV background",
+    "fullscreenUnsupported": "This Folia version cannot show fullscreen MV"
+  },
+  "fullscreen": {
+    "close": "Exit fullscreen",
+    "loading": "Loading MV…",
+    "noVideo": "No MV picture for this video",
+    "play": "Play",
+    "pause": "Pause"
   },
   "explore": {
     "continue": "Keep listening",

@@ -48,6 +48,7 @@ const STORAGE = {
     dislikes: 'dislikes_v1',
     daily: 'daily_v1',
     user: 'user_v1',
+    titleComments: 'title_comments_v1',
     version: 'state_version',
 };
 
@@ -178,7 +179,7 @@ const TITLE_VERSION_WORDS = [
     '小提琴', '古筝', '二胡', '笛子', '架子鼓', '女声', '男声', '童声', '合唱', '和声',
     '清唱', '卡拉ok', '原创曲', '原创歌曲', '原创音乐', '原创', '官方', '官方版', '官方mv',
     '投稿', '初投稿', '搬运', '转载', '补档', '生贺曲', '生贺', '拜年纪', '拜年祭',
-    '周年', '主题曲', '单品',
+    '周年', '主题曲', '单品', 'pv付', '手书',
 ];
 const TITLE_LATIN_TAGS = [
     'mv', 'pv', 'op', 'ed', 'tv size', 'tvsize', 'cover', 'remix', 'live', 'acapella',
@@ -220,6 +221,7 @@ const TITLE_MODEL = {
     minMargin: 0.55,
     weights: {
         quoted: 2.6,
+        bookQuote: 3.8,
         corner: 0.1,
         bracket: 0.05,
         separator: 1.2,
@@ -227,6 +229,8 @@ const TITLE_MODEL = {
         lastPart: 0.15,
         descLabel: 2.6,
         descQuote: 1.8,
+        commentLabel: 2.4,
+        commentQuote: 1.8,
         tagGroupSong: 1.7,
         whole: 1.6,
         wholeSeparator: -1.8,
@@ -241,6 +245,7 @@ const TITLE_MODEL = {
         firstQuote: 0.6,
         emoji: -2.4,
         afterBar: -2.2,
+        afterDash: -2.2,
         creditMatch: -1.6,
         tagWord: -1.3,
         exactTag: -3,
@@ -256,6 +261,7 @@ const TITLE_MODEL = {
         lyricSentence: -2.2,
         latinShort: -2.4,
         artistMatch: -2.2,
+        artistSuffix: -1.4,
         personName: -0.9,
         digitHeavy: -0.8,
         collab: -0.8,
@@ -359,10 +365,10 @@ const TITLE_SURNAMES = new Set(
         .split(''),
 );
 const stripTrailingArtistGroup = (text) => {
-    const match = /\s*[（(【\[]([^）)】\]]{1,16})[）)】\]]$/.exec(String(text || '').trim());
+    const match = /\s*[（(【\[]([^）)】\]]{1,32})[）)】\]]$/.exec(String(text || '').trim());
     if (!match) return null;
     const inner = match[1].trim();
-    if (!/^[\u3400-\u9fffA-Za-z][\u3400-\u9fffA-Za-z0-9·.\s]{0,14}$/.test(inner)) return null;
+    if (!/^[\u3400-\u9fffA-Za-z][\u3400-\u9fffA-Za-z0-9·.\s]{0,30}$/.test(inner)) return null;
     if (TITLE_ARTIST_GROUP_STOP.has(inner.toLowerCase())) return null;
     if (titleTagHits(inner).any) return null;
     const prefix = text.slice(0, match.index).trim();
@@ -460,14 +466,14 @@ const splitTitleParts = (text) => {
     return value.split(sentinel).map((part) => part.trim()).filter(Boolean);
 };
 
-const titleCandidates = (title, description, uploader) => {
+const titleCandidates = (title, description, uploader, authorComment = '') => {
     const candidates = [];
     const rawTitle = String(title || '');
     const strippedTitle = stripTitleTagGroups(rawTitle);
 
     const quotePatterns = [
-        [/《([^》]{1,60})》/g, 'quote'],
-        [/〈([^〉]{1,60})〉/g, 'quote'],
+        [/《([^》]{1,60})》/g, 'bookQuote'],
+        [/〈([^〉]{1,60})〉/g, 'bookQuote'],
         [/「([^」]{1,60})」/g, 'quote'],
         [/『([^』]{1,60})』/g, 'quote'],
         [/“([^”]{1,60})”/g, 'quote'],
@@ -481,22 +487,28 @@ const titleCandidates = (title, description, uploader) => {
         pattern.lastIndex = 0;
         let match;
         while ((match = pattern.exec(rawTitle)) !== null) {
-            // A quote directly after a bar ("歌名 | “……”") is usually a
-            // lyric. A name between the bar and the quote ("主题曲｜歌手《歌名》")
-            // marks the quote as the song instead.
+            // A quote directly after a bar or a dash ("歌名 | “……”",
+            // "歌名——“……”") is usually a lyric or a subtitle. A name between
+            // the bar and the quote ("主题曲｜歌手《歌名》") marks the quote as
+            // the song instead.
             const before = rawTitle.slice(0, match.index);
             const barPos = Math.max(before.lastIndexOf('|'), before.lastIndexOf('｜'));
             const afterBar = barPos >= 0
                 && /^[\s,，.。!！?？;；:：、~～"'“”‘’\-–—]*$/.test(rawTitle.slice(barPos + 1, match.index));
-            addTitleCandidate(candidates, match[1], source, source === 'quote'
-                ? { position: match.index, afterBar }
+            const dashPos = Math.max(before.lastIndexOf('——'), before.lastIndexOf('--'));
+            const afterDash = dashPos >= 0
+                && /^[\s,，.。!！?？;；:：、~～"'“”‘’\-–—]*$/.test(rawTitle.slice(dashPos + 2, match.index));
+            const isQuote = source === 'quote' || source === 'bookQuote';
+            addTitleCandidate(candidates, match[1], source, isQuote
+                ? { position: match.index, afterBar, afterDash }
                 : {});
             if (candidates.length > 24) break;
         }
     }
     // When a title quotes more than one name, the leftmost quote is usually
     // the song and the later ones are references ("《song》(original by …)").
-    const quotes = candidates.filter((candidate) => candidate.source === 'quote' && Number.isFinite(candidate.position));
+    const quotes = candidates.filter((candidate) => (candidate.source === 'quote' || candidate.source === 'bookQuote')
+        && Number.isFinite(candidate.position));
     if (quotes.length > 0) {
         const first = quotes.reduce((left, right) => (left.position <= right.position ? left : right));
         first.firstQuote = true;
@@ -564,7 +576,7 @@ const titleCandidates = (title, description, uploader) => {
     }
 
     const desc = String(description || '');
-    const label = /(?:^|[\n\r])\s*(?:歌名|曲名|歌曲名?|音乐名|作品名|曲目)\s*[:：]\s*([^\n\r]{1,120})/i.exec(desc);
+    const label = /(?:^|[\n\r✦★☆•·※◆◇■□▶►➤])\s*(?:歌曲名称|歌曲名?|歌名|曲目名称|曲目|曲名|音乐名|作品名称|作品名)\s*[:：]\s*([^\n\r✦★☆※◆◇■□▶►➤]{1,120})/i.exec(desc);
     if (label) {
         const value = label[1].split(/(?:[,，;；]\s*)?(?:演唱|歌手|原唱|作词|作曲|编曲|混音)\s*[:：]/i)[0];
         addTitleCandidate(candidates, value, 'descLabel');
@@ -572,6 +584,26 @@ const titleCandidates = (title, description, uploader) => {
     const descQuotes = /《([^》]{1,60})》|「([^」]{1,60})」/.exec(desc);
     if (descQuotes) {
         addTitleCandidate(candidates, descQuotes[1] || descQuotes[2], 'descQuote');
+    }
+
+    // The uploader's own pinned/first comment often carries the song name
+    // when the title is only a lyric line or a slogan ("歌名《…》"). Only the
+    // uploader's comment is passed in here, never other users' replies.
+    const comment = String(authorComment || '').trim();
+    if (comment) {
+        const commentLabel = /(?:^|[\n\r✦★☆•·※◆◇■□▶►➤])\s*(?:歌曲名称|歌曲名?|歌名|曲目名称|曲目|曲名|音乐名|作品名称|作品名)\s*(?:[:：]\s*|(?=[《〈「『“"]))\s*[《〈「『“"]?\s*([^》〉」』”"\n\r✦★☆※◆◇■□▶►➤]{1,60})/i.exec(comment);
+        if (commentLabel) {
+            const value = commentLabel[1].split(/(?:[,，;；]\s*)?(?:演唱|歌手|原唱|作词|作曲|编曲|混音|风格|曲风)\s*[:：]/i)[0];
+            addTitleCandidate(candidates, value, 'commentLabel');
+        }
+        const commentQuote = /《([^》]{1,60})》|〈([^〉]{1,60})〉|「([^」]{1,60})」|『([^』]{1,60})』|“([^”]{1,60})”/.exec(comment);
+        if (commentQuote) {
+            addTitleCandidate(
+                candidates,
+                commentQuote[1] || commentQuote[2] || commentQuote[3] || commentQuote[4] || commentQuote[5],
+                'commentQuote',
+            );
+        }
     }
     const descArtist = /(?:^|[\n\r])\s*(?:演唱|歌手|原唱|cover\s*by|翻唱)\s*[:：]\s*([^\n\r，,;；]{1,40})/i.exec(desc);
     const artists = [String(uploader || ''), descArtist ? descArtist[1] : '']
@@ -582,7 +614,10 @@ const titleCandidates = (title, description, uploader) => {
     // a candidate that is also a credited name is usually the artist/producer,
     // not the song. Only people roles are collected; "原曲：…" names a song.
     const credits = [];
-    const creditPattern = /(?:作词|作曲|编曲|混音|母带|制作人|曲绘|映像|吉他|贝斯|和声|演唱|歌手|原唱|翻唱|vocal|mix|arrange|lyrics|music)\s*[:：]\s*([^\n\r]{1,80})/gi;
+    // Stop at the next credit label or sentence end: descriptions often put
+    // every credit on one line, and a greedy grab would swallow the synopsis
+    // (which may start with the song name) into the "composer" field.
+    const creditPattern = /(?:作词|作曲|编曲|混音|母带|制作人|曲绘|映像|吉他|贝斯|和声|演唱|歌手|原唱|翻唱|vocal|mix|arrange|lyrics|music)\s*[:：]\s*([^\n\r]{1,80}?)(?=\s*(?:作词|作曲|编曲|混音|母带|制作人|曲绘|映像|吉他|贝斯|和声|演唱|歌手|原唱|翻唱|vocal|mix|arrange|lyrics|music)\s*[:：]|[。；;\n\r]|$)/gi;
     let creditMatch;
     while ((creditMatch = creditPattern.exec(desc)) !== null) {
         const value = creditMatch[1].replace(/[（(][^）)]*[）)]/g, ' ').trim();
@@ -602,11 +637,15 @@ const scoreTitleCandidate = (candidate, context) => {
     const lower = text.toLowerCase();
     let score = TITLE_MODEL.bias;
 
-    if (source === 'quote' || source === 'descQuote') {
-        score += source === 'quote' ? weights.quoted : weights.descQuote;
+    if (source === 'quote' || source === 'bookQuote' || source === 'descQuote' || source === 'commentQuote') {
+        score += source === 'quote' ? weights.quoted
+            : source === 'bookQuote' ? weights.bookQuote
+                : source === 'descQuote' ? weights.descQuote : weights.commentQuote;
         if (candidate.firstQuote) score += weights.firstQuote;
         if (candidate.afterBar) score += weights.afterBar;
-    } else if (source === 'corner') score += weights.corner;
+        if (candidate.afterDash) score += weights.afterDash;
+    } else if (source === 'commentLabel') score += weights.commentLabel;
+    else if (source === 'corner') score += weights.corner;
     else if (source === 'bracket') score += weights.bracket;
     else if (source === 'tagGroupSong') score += weights.tagGroupSong;
     else if (source === 'separator') {
@@ -621,8 +660,11 @@ const scoreTitleCandidate = (candidate, context) => {
     }
     // A long sentence with a comma or full stop is usually a lyric line or
     // a video slogan, not a song name. Explicit description labels are exempt.
-    if (source !== 'descLabel' && text.length >= 12 && /[，,。；;]/.test(text)) {
-        score += source === 'quote' || source === 'descQuote' ? weights.lyricQuote : weights.lyricSentence;
+    if (source !== 'descLabel' && source !== 'commentLabel'
+        && text.length >= 12 && /[，,。；;]/.test(text)) {
+        score += source === 'quote' || source === 'bookQuote' || source === 'descQuote' || source === 'commentQuote'
+            ? weights.lyricQuote
+            : weights.lyricSentence;
     }
     if (/[《》【】「」『』“”()（）——]/.test(text)) score += weights.markup;
 
@@ -653,6 +695,10 @@ const scoreTitleCandidate = (candidate, context) => {
     const candidateKey = titleKey(text);
     if (context.artists && context.artists.some((value) => titleKey(value) === candidateKey)) {
         score += weights.artistMatch;
+    } else if (candidateKey.length >= 3 && context.artists
+        && context.artists.some((value) => titleKey(value).endsWith(candidateKey))) {
+        // "奇怪雷子QGRay" - QGRay is the artist half of the uploader name.
+        score += weights.artistSuffix;
     }
     if (context.partsCount === 2 && source === 'separator'
         && /^[\u3400-\u9fff]{2,4}$/.test(text) && TITLE_SURNAMES.has(text[0])) {
@@ -674,14 +720,25 @@ const titleKey = (text) => String(text || '')
     .toLowerCase()
     .replace(/[\s\-_/·:：,，.。!！?？+&×|｜[\]()（）《》「」『』"'“”]+/g, '');
 
+const titleIsNonMusic = (title) => {
+    const rawTitle = String(title || '').trim();
+    if (!rawTitle) return true;
+    const lowerTitle = rawTitle.toLowerCase();
+    if (TITLE_NON_MUSIC_WORDS.some((word) => titleWordMatch(lowerTitle, word))) return true;
+    return /\d+\s*首/.test(rawTitle);
+};
+
 const recognizeSongTitle = (title, description = '', options = {}) => {
     const rawTitle = String(title || '').trim();
     if (!rawTitle) return null;
-    const lowerTitle = rawTitle.toLowerCase();
-    if (TITLE_NON_MUSIC_WORDS.some((word) => titleWordMatch(lowerTitle, word))) return null;
-    if (/\d+\s*首/.test(rawTitle)) return null;
+    if (titleIsNonMusic(rawTitle)) return null;
 
-    const { candidates, artists, credits, partsCount } = titleCandidates(rawTitle, description, options.artist);
+    const { candidates, artists, credits, partsCount } = titleCandidates(
+        rawTitle,
+        description,
+        options.artist,
+        options.authorComment,
+    );
     if (candidates.length === 0) return null;
 
     const bestByKey = new Map();
@@ -696,7 +753,7 @@ const recognizeSongTitle = (title, description = '', options = {}) => {
     const best = ranked[0];
     if (!best || best.score < TITLE_MODEL.minScore) return null;
     const runnerUp = ranked[1];
-    if (runnerUp && best.score - runnerUp.score < TITLE_MODEL.minMargin) return null;
+    if (runnerUp && best.score - runnerUp.score + 1e-9 < TITLE_MODEL.minMargin) return null;
     if (best.text === rawTitle) return null;
 
     return {
@@ -1099,6 +1156,7 @@ module.exports = function activate(api) {
         history: [],
         dislikes: new Set(),
         daily: null,
+        titleComments: {},
         config: {
             recTaste: 'balanced',
             recTags: [],
@@ -1140,12 +1198,13 @@ module.exports = function activate(api) {
         if (state.loading) return state.loading;
         state.loading = (async () => {
             try {
-                const [history, dislikes, daily, user, config] = await Promise.all([
+                const [history, dislikes, daily, user, config, titleComments] = await Promise.all([
                     api.storage.get(STORAGE.history),
                     api.storage.get(STORAGE.dislikes),
                     api.storage.get(STORAGE.daily),
                     api.storage.get(STORAGE.user),
                     api.storage.get('config_v1'),
+                    api.storage.get(STORAGE.titleComments),
                 ]);
                 if (Array.isArray(history)) {
                     state.history = history.filter((entry) => entry && typeof entry.bvid === 'string').slice(0, 300);
@@ -1161,6 +1220,9 @@ module.exports = function activate(api) {
                 }
                 if (config && typeof config === 'object') {
                     applyConfig(config);
+                }
+                if (titleComments && typeof titleComments === 'object') {
+                    state.titleComments = titleComments;
                 }
             } catch (error) {
                 api.log.warn(`[Bilibili] could not read stored state: ${error.message}`);
@@ -1187,6 +1249,7 @@ module.exports = function activate(api) {
                 api.storage.set(STORAGE.dislikes, [...state.dislikes].slice(0, 2000)),
                 api.storage.set(STORAGE.daily, state.daily),
                 api.storage.set(STORAGE.user, state.user),
+                api.storage.set(STORAGE.titleComments, state.titleComments),
                 api.storage.set('config_v1', state.config),
             ]);
         } catch (error) {
@@ -1367,13 +1430,21 @@ module.exports = function activate(api) {
         };
     };
 
-    const songFromItem = (item) => {
+    const songFromItem = (item, recognizedOverride) => {
         const tags = splitTags(item.tags || []);
         // The recognition only changes the label. bvid/cid/audio/subtitles
         // stay as they are, so the same video remains the same song.
-        const recognized = state.config.recognizeSongTitle
-            ? recognizeSongTitle(item.title, item.desc, { artist: item.artist })
-            : null;
+        // Array.map() passes the index as the second argument, so only accept
+        // a real recognition result here, never a stray number.
+        const override = recognizedOverride && typeof recognizedOverride === 'object'
+            && typeof recognizedOverride.title === 'string'
+            ? recognizedOverride
+            : undefined;
+        const recognized = override !== undefined
+            ? override
+            : state.config.recognizeSongTitle
+                ? recognizeSongTitle(item.title, item.desc, { artist: item.artist })
+                : null;
         return {
             id: `bv:${item.bvid}`,
             // A custom kind lets the host know these songs' lyrics are the
@@ -1400,9 +1471,53 @@ module.exports = function activate(api) {
                 tags,
                 pubdate: item.pubdate || 0,
                 desc: textOf(item.desc, 280),
-                ...(recognized ? { rawTitle: item.title } : {}),
+                ...(recognized ? { rawTitle: item.title, titleSource: recognized.source } : {}),
             },
         };
+    };
+
+    const recognizeItemWithComment = (item, comment) => recognizeSongTitle(item.title, item.desc, {
+        artist: item.artist,
+        authorComment: comment,
+    });
+
+    // Only ask for the uploader's comment when the title/description pass
+    // produced no confident name. Most songs never trigger a comment request.
+    const songFromItemWithComment = async (item) => {
+        const song = songFromItem(item);
+        if (!song || !state.config.recognizeSongTitle) return song;
+        if (song.data && song.data.rawTitle) return song;
+        if (titleIsNonMusic(item.title)) return song;
+        const comment = await fetchAuthorComment(item);
+        if (!comment) return song;
+        const recognized = recognizeItemWithComment(item, comment);
+        return recognized ? songFromItem(item, recognized) : song;
+    };
+
+    // Batch variant for playlist/album pages. A page can have many tracks,
+    // so cap the number of comment lookups per request and run them in small
+    // chunks; cached results make later pages instant.
+    const songsFromItems = async (items, options = {}) => {
+        if (!options.comments) return items.map((item) => songFromItem(item));
+        let remaining = Number.isFinite(options.commentLimit) ? options.commentLimit : 10;
+        const output = [];
+        for (let index = 0; index < items.length; index += 3) {
+            const chunk = items.slice(index, index + 3);
+            const values = await Promise.all(chunk.map(async (item) => {
+                const song = songFromItem(item);
+                if (!song || !state.config.recognizeSongTitle) return song;
+                if (song.data && song.data.rawTitle) return song;
+                if (titleIsNonMusic(item.title)) return song;
+                if (remaining <= 0) return song;
+                remaining -= 1;
+                const comment = await fetchAuthorComment(item);
+                if (!comment) return song;
+                const recognized = recognizeItemWithComment(item, comment);
+                return recognized ? songFromItem(item, recognized) : song;
+            }));
+            output.push(...values);
+        }
+        return output;
     };
 
     const songFromHistory = (entry) => {
@@ -1576,6 +1691,75 @@ module.exports = function activate(api) {
         };
         lruSet(viewCache, key, result, 500);
         return result;
+    };
+
+    // ---- uploader comment fallback -------------------------------------
+    //
+    // Some uploaders put the song name only in their own pinned/first
+    // comment ("歌名《…》"). The reply endpoint is public; only the comment
+    // written by the video owner is used, never other users' replies, which
+    // often quote unrelated songs. Results are cached locally.
+    const COMMENT_TTL = 30 * 24 * 60 * 60 * 1000;
+    const COMMENT_EMPTY_TTL = 24 * 60 * 60 * 1000;
+    const commentInFlight = new Map();
+    const pruneTitleComments = () => {
+        const entries = Object.entries(state.titleComments);
+        if (entries.length <= 800) return;
+        entries.sort((left, right) => Number(left[1] && left[1].at) - Number(right[1] && right[1].at));
+        for (const [key] of entries.slice(0, entries.length - 800)) delete state.titleComments[key];
+    };
+    const fetchAuthorComment = async (item) => {
+        const bvid = item && item.bvid ? String(item.bvid) : '';
+        if (!bvid) return '';
+        const cached = state.titleComments[bvid];
+        if (cached && typeof cached === 'object') {
+            const age = now() - Number(cached.at || 0);
+            if (age >= 0 && age < (cached.text ? COMMENT_TTL : COMMENT_EMPTY_TTL)) {
+                return typeof cached.text === 'string' ? cached.text : '';
+            }
+        }
+        if (commentInFlight.has(bvid)) return commentInFlight.get(bvid);
+        const pending = (async () => {
+            try {
+                let aid = item.aid ? String(item.aid) : '';
+                if (!aid) {
+                    try {
+                        aid = (await getView(bvid)).aid;
+                    } catch {
+                        return '';
+                    }
+                }
+                if (!aid) return '';
+                const body = await requestJson(
+                    `${API_BASE}/x/v2/reply?oid=${encodeURIComponent(aid)}&type=1&sort=2&pn=1&ps=20`,
+                    { allowAnyCode: true },
+                );
+                if (!body || body.code !== 0 || !body.data) return '';
+                const data = body.data;
+                const upperMid = firstString(data.upper && data.upper.mid);
+                let message = data.upper && data.upper.top && data.upper.top.content
+                    ? data.upper.top.content.message
+                    : '';
+                if (!message && Array.isArray(data.replies)) {
+                    const own = data.replies.find((reply) => upperMid
+                        && String(reply && reply.member && reply.member.mid) === String(upperMid));
+                    message = own && own.content ? own.content.message : '';
+                }
+                const text = decodeEntities(String(message || '')).trim().slice(0, 280);
+                state.titleComments[bvid] = { text, at: now() };
+                pruneTitleComments();
+                scheduleSave();
+                return text;
+            } catch {
+                return '';
+            }
+        })();
+        commentInFlight.set(bvid, pending);
+        try {
+            return await pending;
+        } finally {
+            commentInFlight.delete(bvid);
+        }
     };
 
     const resolveSongData = async (song) => {
@@ -2660,7 +2844,7 @@ module.exports = function activate(api) {
             const built = await buildCollectionItems(String(id));
             const items = built.items.slice(start, start + count);
             return {
-                items: items.map(songFromItem),
+                items: await songsFromItems(items, { comments: true }),
                 total: built.items.length,
                 hasMore: start + items.length < built.items.length,
                 nextOffset: start + items.length,
@@ -2668,7 +2852,7 @@ module.exports = function activate(api) {
         }
         const page = await getFavoriteTracks(parsed.mediaId, count, start);
         return {
-            items: page.items.map(songFromItem),
+            items: await songsFromItems(page.items, { comments: true }),
             ...(page.total ? { total: page.total } : {}),
             hasMore: page.hasMore,
             nextOffset: page.nextOffset,
@@ -2695,8 +2879,11 @@ module.exports = function activate(api) {
 
     const historyItem = (record) => {
         const rawTitle = record.rawTitle || record.title || record.bvid;
+        // A name that came from the uploader's comment cannot be rebuilt from
+        // the title alone; keep the label recorded at play time.
+        const fromComment = record.titleSource === 'commentLabel' || record.titleSource === 'commentQuote';
         const recognized = state.config.recognizeSongTitle
-            ? recognizeSongTitle(rawTitle, '', { artist: record.artist })
+            ? (fromComment ? { title: record.title } : recognizeSongTitle(rawTitle, '', { artist: record.artist }))
             : null;
         return {
             bvid: record.bvid,
@@ -2729,6 +2916,7 @@ module.exports = function activate(api) {
                 mid: (data && data.mid) || (song && song.data && song.data.mid) || (artists[0] && artists[0].id) || '',
                 title: (song && song.title) || (data && data.title) || bvid,
                 rawTitle: (song && song.data && song.data.rawTitle) || '',
+                titleSource: (song && song.data && song.data.titleSource) || '',
                 artist: (artists[0] && artists[0].name) || (data && data.artist) || '哔哩哔哩',
                 cover: (song && song.coverUrl) || (data && data.cover) || '',
                 durationSec: Math.round(Number(data && data.durationSec) || (song && song.durationMs ? song.durationMs / 1000 : 0) || 0),
@@ -3298,12 +3486,12 @@ module.exports = function activate(api) {
         // keep a title recognized under an older setting (for example the
         // original video title cached before the switch was turned on).
         const cached = cacheGet(viewCache, bvid, 10 * 60 * 1000);
-        if (cached) return songFromItem(cached);
+        if (cached) return songFromItemWithComment(cached);
         try {
-            return songFromItem(await getView(bvid));
+            return songFromItemWithComment(await getView(bvid));
         } catch {
             const fallback = cacheGet(viewCache, bvid, 10 * 60 * 1000);
-            return fallback ? songFromItem(fallback) : null;
+            return fallback ? songFromItemWithComment(fallback) : null;
         }
     });
 
@@ -3317,12 +3505,12 @@ module.exports = function activate(api) {
                 const bvid = parseBvid(String(id || ''));
                 if (!bvid) return null;
                 const cached = cacheGet(viewCache, bvid, 10 * 60 * 1000);
-                if (cached) return songFromItem(cached);
+                if (cached) return songFromItemWithComment(cached);
                 try {
-                    return songFromItem(await getView(bvid));
+                    return songFromItemWithComment(await getView(bvid));
                 } catch {
                     const fallback = cacheGet(viewCache, bvid, 10 * 60 * 1000);
-                    return fallback ? songFromItem(fallback) : null;
+                    return fallback ? songFromItemWithComment(fallback) : null;
                 }
             }));
             output.push(...values);
