@@ -1186,6 +1186,8 @@ module.exports = function activate(api) {
     const rcmdCache = new Map();
     const favFolderCache = new Map();
     const favTrackCache = new Map();
+    const seasonTrackCache = new Map();
+    const seasonOwnerNames = new Map();
     const collectionCache = new Map();
     let fmQueue = [];
     let fmSeen = new Set();
@@ -2213,6 +2215,8 @@ module.exports = function activate(api) {
         videoCache.clear();
         favFolderCache.clear();
         favTrackCache.clear();
+        seasonTrackCache.clear();
+        seasonOwnerNames.clear();
         favoriteSeedCache.at = 0;
         collectionCache.clear();
         rcmdCache.clear();
@@ -2560,11 +2564,24 @@ module.exports = function activate(api) {
                 for (const raw of list) {
                     const id = String(raw && (raw.id || raw.media_id) || '');
                     if (!id || seen.has(`${kind}:${id}`)) continue;
+                    // The collected-folder endpoint also returns UGC seasons
+                    // ("合集") as type 21. They are not favorite folders: a
+                    // resource/list lookup with their id reads the wrong
+                    // folder (or nothing), so they need the season archives
+                    // API and both the owner mid and the season id.
+                    const isSeason = kind === 'collected' && Number(raw.type) === 21;
+                    const ownerMid = String(raw.mid || (raw.upper && raw.upper.mid) || '');
+                    if (isSeason && !ownerMid) continue;
+                    if (isSeason) {
+                        const ownerName = decodeEntities((raw.upper && raw.upper.name) || '');
+                        if (ownerName) seasonOwnerNames.set(`${ownerMid}:${id}`, ownerName);
+                    }
                     seen.add(`${kind}:${id}`);
                     folders.push({
                         id,
-                        kind,
-                        title: decodeEntities(raw.title) || '收藏夹',
+                        kind: isSeason ? 'season' : kind,
+                        ...(isSeason ? { ownerMid } : {}),
+                        title: decodeEntities(raw.title) || (isSeason ? '合集' : '收藏夹'),
                         cover: normalizeHttps(raw.cover),
                         mediaCount: Number(raw.media_count) || 0,
                         intro: decodeEntities(raw.intro || ''),
@@ -2585,29 +2602,38 @@ module.exports = function activate(api) {
             `${API_BASE}/x/v3/fav/folder/collected/list?up_mid=${encodeURIComponent(key)}&platform=web`,
         );
         // Own favorites first, then by size.
-        folders.sort((a, b) => (a.kind === b.kind ? b.mediaCount - a.mediaCount : a.kind === 'created' ? -1 : 1));
+        folders.sort((a, b) => {
+            const rank = (folder) => (folder.kind === 'created' ? 0 : 1);
+            return rank(a) - rank(b) || b.mediaCount - a.mediaCount;
+        });
         lruSet(favFolderCache, key, folders, 20);
         return folders;
     };
 
-    const collectionFromFolder = (folder, uid) => ({
-        id: `${folder.kind === 'collected' ? 'favc' : 'fav'}:${folder.id}`,
-        type: 'playlist',
-        name: folder.title,
-        ...(folder.cover ? { coverUrl: folder.cover } : {}),
-        ...(folder.intro ? { description: folder.intro } : {}),
-        trackCount: folder.mediaCount,
-        isOwned: folder.kind === 'created' && String(uid) === String(state.user && state.user.id),
-        ...(folder.creator && (folder.creator.name || folder.creator.uname)
-            ? {
-                creator: {
-                    id: String(folder.creator.mid || ''),
-                    nickname: textOf(folder.creator.name || folder.creator.uname, 80),
-                },
-            }
-            : {}),
-        ...(folder.mtime ? { updatedAt: folder.mtime * 1000 } : {}),
-    });
+    const collectionFromFolder = (folder, uid) => {
+        const isSeason = folder.kind === 'season';
+        const id = isSeason
+            ? `season:${folder.ownerMid}:${folder.id}`
+            : `${folder.kind === 'collected' ? 'favc' : 'fav'}:${folder.id}`;
+        return {
+            id,
+            type: 'playlist',
+            name: folder.title,
+            ...(folder.cover ? { coverUrl: folder.cover } : {}),
+            ...(folder.intro ? { description: folder.intro } : {}),
+            trackCount: folder.mediaCount,
+            isOwned: !isSeason && folder.kind === 'created' && String(uid) === String(state.user && state.user.id),
+            ...(folder.creator && (folder.creator.name || folder.creator.uname)
+                ? {
+                    creator: {
+                        id: String(folder.creator.mid || ''),
+                        nickname: textOf(folder.creator.name || folder.creator.uname, 80),
+                    },
+                }
+                : {}),
+            ...(folder.mtime ? { updatedAt: folder.mtime * 1000 } : {}),
+        };
+    };
 
     // The library's album shelf has no Bilibili counterpart, so favorite
     // folders (created and collected) are exposed there as albums. They keep
@@ -2635,6 +2661,102 @@ module.exports = function activate(api) {
     const parseFavoriteId = (input) => {
         const match = /^(fav|favc):(\d+)$/.exec(String(input || ''));
         return match ? { kind: match[1] === 'favc' ? 'collected' : 'created', mediaId: match[2] } : null;
+    };
+
+    // Collected UGC seasons (合集) are not favorite folders. Their ids are
+    // only unique together with the owner's mid, so both are carried in the
+    // collection id.
+    const parseSeasonId = (input) => {
+        const match = /^season:(\d+):(\d+)$/.exec(String(input || ''));
+        return match ? { mid: match[1], seasonId: match[2] } : null;
+    };
+
+    const SEASON_PAGE_SIZE = 100;
+
+    const fetchSeasonArchivesPage = async (mid, seasonId, page) => {
+        const pageNum = Math.max(1, Number(page) || 1);
+        const ownerName = seasonOwnerNames.get(`${mid}:${seasonId}`) || '';
+        const key = `${mid}:${seasonId}:${pageNum}:${ownerName}`;
+        const cached = cacheGet(seasonTrackCache, key, 5 * 60 * 1000);
+        if (cached) return cached;
+        const query = new URLSearchParams({
+            mid: String(mid),
+            season_id: String(seasonId),
+            sort_reverse: 'false',
+            page_num: String(pageNum),
+            page_size: String(SEASON_PAGE_SIZE),
+            web_location: '333.999',
+        });
+        const body = await requestJson(
+            `${API_BASE}/x/polymer/web-space/seasons_archives_list?${query}`,
+            { headers: { origin: 'https://www.bilibili.com' } },
+        );
+        const data = (body && body.data) || {};
+        const meta = data.meta && typeof data.meta === 'object' ? data.meta : {};
+        const pageInfo = data.page && typeof data.page === 'object' ? data.page : {};
+        const archives = Array.isArray(data.archives) ? data.archives : [];
+        const ownerMid = firstString(
+            meta.mid !== undefined ? String(meta.mid) : '',
+            String(mid),
+        );
+        const items = archives.map((raw) => itemFromAny({
+            ...raw,
+            ...(ownerName
+                ? { owner: { mid: ownerMid, name: ownerName } }
+                : (raw.mid ? {} : { mid: ownerMid })),
+        }, 'season')).filter(Boolean);
+        const total = Number(pageInfo.total || meta.total || 0) || 0;
+        const pageSize = Number(pageInfo.page_size) || SEASON_PAGE_SIZE;
+        const result = {
+            items,
+            rawCount: archives.length,
+            total: total || items.length,
+            page: pageNum,
+            pageSize,
+            hasMore: pageNum * pageSize < (total || 0),
+            meta: {
+                mid: ownerMid,
+                seasonId: String(meta.season_id || seasonId),
+                ownerName,
+                title: decodeEntities(meta.title || meta.name || '').replace(/^合集[·:：]\s*/, ''),
+                cover: normalizeHttps(meta.cover),
+                description: decodeEntities(meta.description || ''),
+            },
+        };
+        lruSet(seasonTrackCache, key, result, 100);
+        return result;
+    };
+
+    const getSeasonTracks = async (mid, seasonId, limit, offset) => {
+        const start = Math.max(0, Number(offset) || 0);
+        const wanted = clamp(Number(limit) || 20, 1, 100);
+        const startPage = Math.floor(start / SEASON_PAGE_SIZE) + 1;
+        const skip = start - (startPage - 1) * SEASON_PAGE_SIZE;
+        const pagesNeeded = Math.ceil((skip + wanted) / SEASON_PAGE_SIZE);
+        const collected = [];
+        let total = 0;
+        let first = null;
+        for (let index = 0; index < pagesNeeded; index += 1) {
+            let page;
+            try {
+                page = await fetchSeasonArchivesPage(mid, seasonId, startPage + index);
+            } catch (error) {
+                if (index === 0) throw error;
+                break;
+            }
+            if (!first) first = page;
+            total = page.total || total;
+            collected.push(...page.items);
+            if (page.rawCount < page.pageSize) break;
+        }
+        const items = collected.slice(skip, skip + wanted);
+        return {
+            items,
+            total: total || collected.length,
+            hasMore: start + items.length < (total || collected.length),
+            nextOffset: start + items.length,
+            info: first,
+        };
     };
 
     const fetchFavoriteTracksPage = async (mediaId, page) => {
@@ -2787,6 +2909,38 @@ module.exports = function activate(api) {
         return null;
     };
 
+    const getSeasonDetail = async (id, collection) => {
+        const parsed = parseSeasonId(id);
+        if (!parsed) return null;
+        const base = collection && typeof collection === 'object' && collection.id === id ? collection : {};
+        const creator = base.creator || (Array.isArray(base.artists) ? base.artists[0] : null);
+        const creatorName = creator && (creator.nickname || creator.name);
+        if (creatorName) seasonOwnerNames.set(`${parsed.mid}:${parsed.seasonId}`, creatorName);
+        let page = null;
+        try {
+            page = await fetchSeasonArchivesPage(parsed.mid, parsed.seasonId, 1);
+        } catch {
+            page = null;
+        }
+        const meta = page ? page.meta : {};
+        const name = base.name || meta.title || '合集';
+        const cover = base.coverUrl || meta.cover || '';
+        const description = base.description || meta.description || '';
+        return {
+            ...base,
+            id,
+            type: base.type || 'playlist',
+            name,
+            ...(cover ? { coverUrl: cover } : {}),
+            ...(description ? { description } : {}),
+            ...(base.creator || !meta.ownerName
+                ? {}
+                : { creator: { id: meta.mid || parsed.mid, nickname: meta.ownerName } }),
+            trackCount: Number(base.trackCount) || (page ? page.total : 0) || 0,
+            isOwned: false,
+        };
+    };
+
     const getPlaylistDetail = async (id, collection) => {
         await ensureLoaded();
         const synthetic = syntheticCollectionMeta(id);
@@ -2798,6 +2952,7 @@ module.exports = function activate(api) {
                 return synthetic;
             }
         }
+        if (parseSeasonId(id)) return getSeasonDetail(id, collection);
         if (collection && typeof collection === 'object' && collection.id === id) {
             const parsed = parseFavoriteId(id);
             if (parsed) {
@@ -2838,6 +2993,16 @@ module.exports = function activate(api) {
         await ensureLoaded();
         const start = Math.max(0, Number(offset) || 0);
         const count = clamp(Number(limit) || 20, 1, 100);
+        const season = parseSeasonId(id);
+        if (season) {
+            const page = await getSeasonTracks(season.mid, season.seasonId, count, start);
+            return {
+                items: await songsFromItems(page.items, { comments: true }),
+                ...(page.total ? { total: page.total } : {}),
+                hasMore: page.hasMore,
+                nextOffset: page.nextOffset,
+            };
+        }
         const parsed = parseFavoriteId(id);
         if (!parsed) {
             if (!syntheticCollectionMeta(id)) return { items: [], hasMore: false, nextOffset: start };
@@ -2862,14 +3027,14 @@ module.exports = function activate(api) {
     // ---- favorite folders as albums -----------------------------------
 
     const getAlbumDetail = async (id, collection) => {
-        if (!parseFavoriteId(id)) return null;
+        if (!parseFavoriteId(id) && !parseSeasonId(id)) return null;
         const detail = await getPlaylistDetail(id, collection);
         if (!detail) return null;
         return { ...detail, type: 'album', isLiked: true };
     };
 
     const getAlbumTracks = async (id, limit, offset) => {
-        if (!parseFavoriteId(id)) {
+        if (!parseFavoriteId(id) && !parseSeasonId(id)) {
             return { items: [], hasMore: false, nextOffset: Math.max(0, Number(offset) || 0) };
         }
         return getPlaylistTracks(id, limit, offset);
@@ -3548,6 +3713,8 @@ module.exports = function activate(api) {
     handle('refreshFavorites', async () => {
         favFolderCache.clear();
         favTrackCache.clear();
+        seasonTrackCache.clear();
+        seasonOwnerNames.clear();
         favoriteSeedCache.at = 0;
         return true;
     });

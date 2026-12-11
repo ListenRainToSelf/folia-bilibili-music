@@ -15,7 +15,7 @@
 - **全屏 MV**：在播放页点全屏按钮（或运行命令「B站：全屏 MV」）会打开一个覆盖整个播放页的 MV 画面，支持播放/暂停、拖动进度、`Esc` 或右上角按钮退出；画面与 Folia 的播放进度保持同步，声音仍是 Folia 的音频流。
 - **媒体代理**：部分 B 站 CDN（尤其是合作音频边缘节点和渐进式 MP4）要求 `Referer`，媒体元素自己发不了。模组在主进程里起一个只监听 `127.0.0.1` 的随机端口小代理，带随机 token、转发 Range，并补上 `Referer` 和 CORS 头；音频与 MV 视频都走它，拖动进度正常。
 - **字幕歌词**：读取视频的 CC 字幕；登录后也会包含 AI 字幕。字幕会转成 WebVTT 交给 Folia 显示，并标记为「仅使用视频自身字幕」。字幕列表走签名的 `player/wbi/v2`（未签名接口会间歇性返回**别的视频**的字幕），并用字幕文件名里的 `<aid><cid>` 校验归属；没有字幕时显示「无歌词」，不会拿其他音源或别的视频的字幕来凑。
-- **收藏夹同步**：登录后，B 站「我创建的收藏夹」和「我收藏的收藏夹」会出现在 Folia 的资料库/歌单里，可以直接播放；同一个收藏夹也会作为专辑出现在书库的「专辑」分区，按专辑封面和曲目浏览。
+- **收藏夹同步**：登录后，B 站「我创建的收藏夹」和「我收藏的收藏夹 / 合集」会出现在 Folia 的资料库/歌单里，可以直接播放；同一个收藏夹或合集也会作为专辑出现在书库的「专辑」分区，按专辑封面和曲目浏览。
 - **推荐系统**：
   - 每日推荐：根据最近播放、收藏夹内容和偏好标签生成，每天更新，可在设置里调整口味。
   - 熟悉的旋律：从常听的视频出发找相似音乐。
@@ -35,7 +35,7 @@
 
 ```bash
 cd folia哔哩哔哩音源
-zip -r bilibili-music-0.1.8.zip mod.json index.cjs client.mjs locales preview.jpg README.md LICENSE
+zip -r bilibili-music-0.1.9.zip mod.json index.cjs client.mjs locales preview.jpg README.md LICENSE
 ```
 
 ## 使用
@@ -95,14 +95,15 @@ zip -r bilibili-music-0.1.8.zip mod.json index.cjs client.mjs locales preview.jp
 
 登录态保存在模组自己的持久分区（`persist:folium.bilibili-music.bilibili`），不会写进日志，也不会传给其他音源。退出登录会清除该分区的 Cookie。
 
-### 收藏夹作为专辑
+### 收藏夹与合集作为专辑
 
-登录后，收藏夹除了出现在「歌单」里，也会作为专辑出现在书库的「专辑」分区：
+登录后，收藏夹和收藏的 B 站「合集」（UGC 合集）除了出现在「歌单」里，也会作为专辑出现在书库的「专辑」分区：
 
 1. 在书库里把在线音源切到「B站」（账户/头像里的「切换至B站」）。
-2. 点「专辑」分区，会列出「我创建的收藏夹」和「我收藏的收藏夹」。
+2. 点「专辑」分区，会列出「我创建的收藏夹」以及「我收藏的收藏夹 / 合集」。
 3. 打开专辑可以看曲目、播放全部或加入队列；开启歌名识别时，曲目显示识别后的歌名。
-4. 空收藏夹和 B 站已经失效的收藏夹不会出现在专辑列表里。
+4. 收藏的合集按 UP 主 + 合集 id 读取视频列表；普通收藏夹仍按收藏夹 id 读取。
+5. 空收藏夹和 B 站已经失效的收藏夹/合集不会出现在专辑列表里。
 
 ### 推荐
 
@@ -149,6 +150,7 @@ zip -r bilibili-music-0.1.8.zip mod.json index.cjs client.mjs locales preview.jp
 - 播放地址：`/x/player/playurl`（DASH 音频 / 渐进式 MP4 视频）
 - 字幕：`/x/player/v2` → `subtitle.subtitles[].subtitle_url`
 - 收藏夹：`/x/v3/fav/folder/created/list`、`/collected/list`、`/x/v3/fav/resource/list`
+- 收藏的合集：`/x/polymer/web-space/seasons_archives_list`（按 UP 主 mid + season_id 读取，非收藏夹接口）
 - 推荐：音乐区排行 `/x/web-interface/ranking/v2?rid=3`、音乐区新作 `/x/web-interface/newlist?rid=3`、相关视频 `/x/web-interface/archive/related`、首页推荐 `/x/web-interface/wbi/index/top/feed/rcmd`
 
 所有请求都通过模组自己的 Electron 会话发出，登录 Cookie 只在该会话里。
